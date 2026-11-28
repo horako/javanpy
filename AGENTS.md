@@ -42,3 +42,21 @@ javanpy is a Java library for reading NumPy `.npy` files.
   an approved task.
 - Restrictions on which files may be modified apply only to the specific task
   for which they were given.
+
+## IDE and JDK environment rules
+
+The development environment is owned and configured by the maintainer.
+
+- Never download or install a JDK without explicit maintainer approval.
+- Never automatically change the IntelliJ IDEA Project SDK, module SDKs, Maven Runner JRE, or Maven Importer JDK.
+- Never modify `.idea/`, `*.iml`, or user-specific IDE configuration without explicit approval.
+- Before running Maven, inspect the existing Java environment using `java -version` and `mvn -version`.
+- Prefer an already installed compatible JDK.
+- Java 21 is the project's minimum supported runtime and compilation target.
+- When a newer JDK is used with `--release 21`, clearly report the actual JDK version used for testing.
+- Do not claim that testing with a newer JDK is equivalent to testing on Java 21.
+- If Java 21 is unavailable locally, report this limitation and rely on the existing Java 21 GitHub Actions CI for compatibility verification.
+- Do not modify environment settings merely to make IDE diagnostics pass.
+- Ask for permission before making changes to developer-specific tooling or environment configuration.
+
+Keep these rules concise and consistent with the existing AGENTS.md instructions.
