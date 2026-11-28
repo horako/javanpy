@@ -4,36 +4,52 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.util.Arrays;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 
 /**
- * Decodes numeric and boolean elements in physical payload order.
+ * Decodes scalar elements in physical payload order.
  * The supplied stream remains owned by the caller.
  */
 final class NpyValueDecoder {
+    static final int MAX_STRING_BYTES = 16 * 1024 * 1024;
+    static final int MAX_STRING_CHARS = 16 * 1024 * 1024;
     private final InputStream input;
     private final NpyDType dtype;
-    private final int width;
+    private final long width;
+    private final NpyReadOptions options;
     private final boolean littleEndian;
     private final byte[] scratch = new byte[8];
     private long remaining;
     private IOException failure;
 
     NpyValueDecoder(InputStream input, NpyDType dtype, long elementCount) {
+        this(input, dtype, elementCount, NpyReadOptions.DEFAULT);
+    }
+
+    NpyValueDecoder(InputStream input, NpyDType dtype, long elementCount, NpyReadOptions options) {
         this.input = Objects.requireNonNull(input, "input");
         this.dtype = Objects.requireNonNull(dtype, "dtype");
+        this.options = Objects.requireNonNull(options, "options");
         if (elementCount < 0) {
             throw new IllegalArgumentException("Element count must be nonnegative");
         }
-        if (dtype.kind() == NpyDType.Kind.BYTE_STRING || dtype.kind() == NpyDType.Kind.UNICODE) {
-            throw new IllegalArgumentException("Unsupported decoder dtype: " + dtype.descriptor());
+        if (elementCount > 0
+                && (dtype.kind() == NpyDType.Kind.BYTE_STRING || dtype.kind() == NpyDType.Kind.UNICODE)
+                && dtype.itemWidthBytes() > MAX_STRING_BYTES) {
+            throw new IllegalArgumentException("String item width exceeds the supported "
+                    + MAX_STRING_BYTES + " byte limit: " + dtype.descriptor());
         }
-        if (elementCount > Long.MAX_VALUE / dtype.itemWidthBytes()) {
+        if (dtype.itemWidthBytes() != 0 && elementCount > Long.MAX_VALUE / dtype.itemWidthBytes()) {
             throw new IllegalArgumentException("NPY payload size exceeds the supported long range");
         }
-        this.width = Math.toIntExact(dtype.itemWidthBytes());
+        this.width = dtype.itemWidthBytes();
         this.littleEndian = switch (dtype.byteOrder()) {
             case LITTLE_ENDIAN -> true;
             case BIG_ENDIAN, NOT_APPLICABLE -> false;
@@ -94,11 +110,126 @@ final class NpyValueDecoder {
         return value;
     }
 
+    byte[] readBytes() throws IOException {
+        ensureReadable(dtype.kind() == NpyDType.Kind.BYTE_STRING);
+        try {
+            byte[] bytes = readByteString();
+            int length = byteStringLength(bytes);
+            byte[] value = length == bytes.length ? bytes : Arrays.copyOf(bytes, length);
+            remaining--;
+            return value;
+        } catch (IOException exception) {
+            failure = exception;
+            throw exception;
+        }
+    }
+
+    String readString(Charset charset) throws IOException {
+        ensureCompatible(dtype.kind() == NpyDType.Kind.BYTE_STRING);
+        Objects.requireNonNull(charset, "charset");
+        ensureRemaining();
+        CharsetDecoder charsetDecoder = charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            checkedStringLength(Math.ceil(width * (double) charsetDecoder.maxCharsPerByte()));
+            byte[] bytes = readByteString();
+            String value = charsetDecoder.decode(ByteBuffer.wrap(bytes, 0, byteStringLength(bytes))).toString();
+            remaining--;
+            return value;
+        } catch (IOException exception) {
+            failure = exception;
+            throw exception;
+        }
+    }
+
+    String readString() throws IOException {
+        ensureReadable(dtype.kind() == NpyDType.Kind.UNICODE);
+        try {
+            checkedStringLength(width / Integer.BYTES * 2);
+            byte[] buffer = new byte[(int) Math.min(width, 8192)];
+            StringBuilder value = new StringBuilder((int) Math.min(width / Integer.BYTES, 8192));
+            int unpaddedLength = 0;
+            for (long offset = 0; offset < width; offset += buffer.length) {
+                int length = (int) Math.min(buffer.length, width - offset);
+                readFully(buffer, length, offset);
+                for (int i = 0; i < length; i += Integer.BYTES) {
+                    long codePoint = 0;
+                    for (int j = 0; j < Integer.BYTES; j++) {
+                        int index = littleEndian ? i + Integer.BYTES - 1 - j : i + j;
+                        codePoint = (codePoint << Byte.SIZE) | Byte.toUnsignedInt(buffer[index]);
+                    }
+                    if (codePoint > Character.MAX_CODE_POINT
+                            || (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)) {
+                        throw new IOException("Invalid Unicode scalar 0x" + Long.toHexString(codePoint)
+                                + " at slot " + ((offset + i) / Integer.BYTES)
+                                + " for dtype " + dtype.descriptor());
+                    }
+                    value.appendCodePoint((int) codePoint);
+                    if (codePoint != 0) {
+                        unpaddedLength = value.length();
+                    }
+                }
+            }
+            value.setLength(unpaddedLength);
+            String result = value.toString();
+            remaining--;
+            return result;
+        } catch (IOException exception) {
+            failure = exception;
+            throw exception;
+        }
+    }
+
+    static int checkedStringLength(double length) throws IOException {
+        if (!Double.isFinite(length) || length < 0 || length > MAX_STRING_CHARS) {
+            throw new IOException("Decoded string exceeds the supported "
+                    + MAX_STRING_CHARS + " UTF-16 code-unit limit");
+        }
+        return (int) length;
+    }
+
+    private byte[] readByteString() throws IOException {
+        byte[] bytes = new byte[Math.toIntExact(width)];
+        readFully(bytes, bytes.length, 0);
+        return bytes;
+    }
+
+    private int byteStringLength(byte[] bytes) {
+        int length = bytes.length;
+        if (!options.preserveStringPadding()) {
+            while (length > 0 && bytes[length - 1] == 0) {
+                length--;
+            }
+        }
+        return length;
+    }
+
+    private void readFully(byte[] bytes, int length, long offset) throws IOException {
+        // InputStream's default bulk read can suppress I/O failures after partial progress.
+        for (int received = 0; received < length; received++) {
+            int next = input.read();
+            if (next < 0) {
+                throw new EOFException("Truncated NPY payload: expected " + width
+                        + " bytes for an element, received " + (offset + received));
+            }
+            bytes[received] = (byte) next;
+        }
+    }
+
     private void ensureReadable(boolean compatible) {
+        ensureCompatible(compatible);
+        ensureRemaining();
+    }
+
+    private void ensureCompatible(boolean compatible) {
         ensureUsable();
         if (!compatible) {
             throw new IllegalArgumentException("Incompatible read for dtype " + dtype.descriptor());
         }
+    }
+
+    private void ensureRemaining() {
         if (remaining == 0) {
             throw new NoSuchElementException("NPY payload is exhausted");
         }
@@ -106,7 +237,7 @@ final class NpyValueDecoder {
 
     private void ensureUsable() {
         if (failure != null) {
-            throw new IllegalStateException("NPY decoder cannot be used after an I/O failure", failure);
+            throw new IllegalStateException("NPY decoder cannot be used after a read failure", failure);
         }
     }
 
@@ -127,7 +258,7 @@ final class NpyValueDecoder {
 
         long bits = 0;
         for (int i = 0; i < width; i++) {
-            int index = littleEndian ? width - 1 - i : i;
+            int index = littleEndian ? Math.toIntExact(width) - 1 - i : i;
             bits = (bits << Byte.SIZE) | Byte.toUnsignedLong(scratch[index]);
         }
         return bits;

@@ -119,13 +119,13 @@ class NpyValueDecoderTest {
         NpyDType dtype = NpyDType.parse("<i8");
         assertThrows(NullPointerException.class, () -> new NpyValueDecoder(null, dtype, 1));
         assertThrows(NullPointerException.class, () -> new NpyValueDecoder(input, null, 1));
+        assertThrows(NullPointerException.class,
+                () -> new NpyValueDecoder(input, dtype, 1, null));
         assertThrows(IllegalArgumentException.class, () -> new NpyValueDecoder(input, dtype, -1));
         assertThrows(IllegalArgumentException.class,
                 () -> new NpyValueDecoder(input, dtype, Long.MAX_VALUE / 8 + 1));
-        assertThrows(IllegalArgumentException.class,
-                () -> new NpyValueDecoder(input, NpyDType.parse("|S0"), 0));
-        assertThrows(IllegalArgumentException.class,
-                () -> new NpyValueDecoder(input, NpyDType.parse("<U1"), 1));
+        assertFalse(new NpyValueDecoder(input, NpyDType.parse("|S0"), 0).hasNext());
+        assertTrue(new NpyValueDecoder(input, NpyDType.parse("<U1"), 1).hasNext());
         NpyValueDecoder maxCount = new NpyValueDecoder(input, NpyDType.parse("|u1"), Long.MAX_VALUE);
         assertTrue(maxCount.hasNext());
         NpyValueDecoder maxPayload = new NpyValueDecoder(input, dtype, Long.MAX_VALUE / 8);

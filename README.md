@@ -3,8 +3,8 @@
 Java library for reading NumPy .npy files
 
 The library reads and validates NPY metadata headers and scalar dtype descriptors,
-and streams numeric and boolean array values in physical file order. Eager arrays
-and string value decoding are not implemented.
+and streams numeric, boolean and fixed-width string values in physical file order.
+Eager arrays are not implemented.
 
 ```java
 try (NpyReader reader = NpyReader.open(path)) {
@@ -21,9 +21,63 @@ matching the dtype: `readUnsignedLong()` returns a `BigInteger` for uint64,
 `readFloat()` reads float32, `readDouble()` reads float64, and `readBoolean()`
 reads booleans. Incompatible accessors fail before consuming an element.
 `hasNext()` checks the declared element count without checking for truncation.
-After an I/O failure, the reader cannot continue; metadata remains available.
+After an I/O or decoding failure, the reader cannot continue; metadata remains available.
 `NpyReadOptions.DEFAULT` sets `preserveStringPadding` to false; this option has
-no effect until string reading is supported.
+an effect only on fixed-width byte strings (`S`).
+
+## Streaming strings
+
+| Accessor | Dtype | Behavior |
+| --- | --- | --- |
+| `readBytes()` | `S` only | Returns a caller-owned byte array; strips trailing zero bytes by default |
+| `readString(charset)` | `S` only | Strictly decodes bytes with the explicit charset, after padding handling |
+| `readString()` | `U` only | Decodes endian-aware UTF-32/UCS-4 into a Java `String` |
+
+```java
+try (NpyReader reader = NpyReader.open(pathToByteStrings, new NpyReadOptions(true))) {
+    while (reader.hasNext()) {
+        byte[] value = reader.readBytes(); // Includes all fixed-width padding bytes.
+    }
+}
+```
+
+For `S`, embedded zero bytes are always retained. Set
+`preserveStringPadding=true` to retain trailing zero bytes as well.
+There is no implicit charset. `readString(StandardCharsets.UTF_8)`, for example,
+uses a fresh strict charset decoder per element and reports malformed or
+unmappable sequences as `CharacterCodingException` subclasses, never replacement
+characters. Padding is removed **before** decoding: `S2` bytes `41 00` are
+malformed UTF-16LE after default trimming, but decode as `"A"` when padding is
+preserved. Charset state never carries into the next element.
+
+For `U`, supplementary characters become Java surrogate pairs; embedded U+0000
+is preserved and trailing zero code-point slots are always removed.
+`preserveStringPadding` does not affect `U`. Surrogate-valued slots and values
+above U+10FFFF raise `IOException`; Unicode noncharacters are accepted and U+FEFF
+is retained as content, not used as a byte-order marker. Native descriptors use
+the reading JVM's native byte order.
+
+Zero-width `S0` and `U0` (including `|U0`) return empty values without reading
+payload bytes. Element counts still follow the shape, even when the payload has
+zero bytes.
+
+Nonempty string arrays have an internal limit of **16 MiB encoded bytes per
+element**. Excessive widths are rejected by `open(...)` before payload reads;
+empty arrays may have wider descriptors. Returned strings are limited to
+**16 Mi UTF-16 code units**. Charset decoding conservatively checks the declared
+width times the decoder's maximum expansion before allocating or reading, so an
+unusual charset may be rejected even when a particular value would fit. String
+storage is allocated only when reading a value, never during `open(...)`.
+These limits do not guarantee sufficient heap; `OutOfMemoryError` is not caught.
+
+Incompatible accessors throw `IllegalArgumentException`, a null charset throws
+`NullPointerException` on an `S` reader, and compatible reads past exhaustion
+throw `NoSuchElementException`. These caller errors do not consume elements or
+invalidate the reader. Checks run in this order: reader lifecycle, dtype
+compatibility, charset argument, exhaustion. I/O, decoding and decoded-size-limit
+failures permanently invalidate the reader; further reads and `hasNext()` throw
+`IllegalStateException` with the original failure as cause, even after close.
+Closing does not drain the stream.
 
 Parse a header's scalar descriptor explicitly with
 `NpyDType.parse(header.descr())`. Header parsing itself remains independent of
@@ -110,3 +164,7 @@ The object and `StringDType` rejection fixtures contain pickle payloads generate
 from fixed test values; the Java reader rejects their headers without reading or
 deserializing those payloads. To regenerate only these two fixtures, run
 `python tools/generate_npy_fixtures.py --unsupported-only` in the same environment.
+To regenerate only the fixed-width string fixtures, use
+`python tools/generate_npy_fixtures.py --strings-only`. They include byte padding,
+non-UTF-8 bytes, Czech diacritics, supplementary Unicode, both Unicode byte orders,
+true zero-width arrays, and C/Fortran matrices in NPY versions 1 through 3.

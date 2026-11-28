@@ -3,12 +3,13 @@ package com.horako.javanpy;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 
 /**
- * A single-use, non-thread-safe reader of numeric and boolean NPY values.
+ * A single-use, non-thread-safe reader of numeric, boolean and fixed-width string NPY values.
  * Values are read sequentially in physical file order, without reordering
  * Fortran-order arrays. No bytes beyond the declared payload are consumed.
  *
@@ -18,10 +19,15 @@ import java.util.Objects;
  *
  * <p>Typed reads reject incompatible dtypes without consuming input. Compatibility
  * is checked before exhaustion. Truncated payloads raise {@link java.io.EOFException}.
- * After an I/O failure, subsequent reads and {@link #hasNext()} throw
+ * After an I/O or decoding failure, subsequent reads and {@link #hasNext()} throw
  * {@link IllegalStateException} with the original failure as their cause,
  * including after close.
  * Metadata remains available after failure or close.</p>
+ *
+ * <p>Nonempty string arrays are limited to 16 MiB of encoded bytes per element.
+ * Decoded strings are limited to 16 Mi UTF-16 code units, checked conservatively
+ * using the charset's maximum expansion. String storage is allocated only when
+ * reading a value, not when opening the reader.</p>
  */
 public final class NpyReader implements AutoCloseable {
     private final InputStream input;
@@ -30,18 +36,16 @@ public final class NpyReader implements AutoCloseable {
     private final NpyHeader header;
     private final NpyDType dtype;
     private final NpyValueDecoder decoder;
-    private final NpyReadOptions options;
     private boolean closed;
 
     private NpyReader(InputStream input, boolean ownsInput, NpyVersion version,
-                      NpyHeader header, NpyDType dtype, NpyValueDecoder decoder, NpyReadOptions options) {
+                      NpyHeader header, NpyDType dtype, NpyValueDecoder decoder) {
         this.input = input;
         this.ownsInput = ownsInput;
         this.version = version;
         this.header = header;
         this.dtype = dtype;
         this.decoder = decoder;
-        this.options = options;
     }
 
     /** Opens a reader without taking ownership of the supplied stream. */
@@ -98,8 +102,8 @@ public final class NpyReader implements AutoCloseable {
         try {
             NpyDType dtype = NpyDType.parse(header.descr());
             long count = elementCount(header);
-            NpyValueDecoder decoder = new NpyValueDecoder(input, dtype, count);
-            return new NpyReader(input, ownsInput, version, header, dtype, decoder, options);
+            NpyValueDecoder decoder = new NpyValueDecoder(input, dtype, count, options);
+            return new NpyReader(input, ownsInput, version, header, dtype, decoder);
         } catch (IllegalArgumentException | ArithmeticException exception) {
             throw new IOException("Invalid or unsupported NPY array: " + exception.getMessage(), exception);
         }
@@ -205,6 +209,57 @@ public final class NpyReader implements AutoCloseable {
     public boolean readBoolean() throws IOException {
         ensureOpen();
         return decoder.readBoolean();
+    }
+
+    /**
+     * Reads an {@code S} element into a caller-owned byte array. Trailing zero
+     * bytes are removed unless {@link NpyReadOptions#preserveStringPadding()}
+     * is true. Embedded zero bytes are always preserved.
+     *
+     * @throws IllegalArgumentException if the dtype is incompatible
+     * @throws java.util.NoSuchElementException if the payload is exhausted
+     * @throws IllegalStateException if closed or a previous read failed
+     * @throws IOException if the element cannot be completely read
+     */
+    public byte[] readBytes() throws IOException {
+        ensureOpen();
+        return decoder.readBytes();
+    }
+
+    /**
+     * Reads a {@code U} element as endian-aware UTF-32, rejecting surrogate
+     * code points and values above U+10FFFF. Supplementary characters become
+     * surrogate pairs. Trailing zero slots are removed and embedded U+0000
+     * characters are preserved, regardless of the padding option.
+     *
+     * @throws IllegalArgumentException if the dtype is incompatible
+     * @throws java.util.NoSuchElementException if the payload is exhausted
+     * @throws IllegalStateException if closed or a previous read failed
+     * @throws IOException if the element is truncated, invalid, or cannot be read
+     */
+    public String readString() throws IOException {
+        ensureOpen();
+        return decoder.readString();
+    }
+
+    /**
+     * Reads an {@code S} element using an explicit charset with malformed and
+     * unmappable input reported, never replaced. Byte padding is handled as in
+     * {@link #readBytes()}, before decoding; this can leave an incomplete
+     * multibyte sequence. Each element uses a fresh charset decoder.
+     *
+     * @param charset the charset used to decode this element
+     * @throws IllegalArgumentException if the dtype is incompatible
+     * @throws NullPointerException if charset is null
+     * @throws java.util.NoSuchElementException if the payload is exhausted
+     * @throws IllegalStateException if closed or a previous read failed
+     * @throws java.nio.charset.CharacterCodingException if decoding fails
+     * @throws IOException if reading fails or the conservative decoded size
+     *         exceeds 16 Mi UTF-16 code units; either failure invalidates the reader
+     */
+    public String readString(Charset charset) throws IOException {
+        ensureOpen();
+        return decoder.readString(charset);
     }
 
     /**
