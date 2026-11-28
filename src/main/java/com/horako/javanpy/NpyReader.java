@@ -85,14 +85,18 @@ public final class NpyReader implements AutoCloseable {
         try {
             return initialize(input, true, options);
         } catch (IOException | RuntimeException | Error failure) {
-            try {
-                input.close();
-            } catch (IOException | RuntimeException | Error closeFailure) {
-                if (failure != closeFailure) {
-                    failure.addSuppressed(closeFailure);
-                }
-            }
+            closeAfterFailure(input, failure);
             throw failure;
+        }
+    }
+
+    private static void closeAfterFailure(InputStream input, Throwable failure) {
+        try {
+            input.close();
+        } catch (IOException | RuntimeException | Error closeFailure) {
+            if (failure != closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
         }
     }
 
@@ -118,6 +122,64 @@ public final class NpyReader implements AutoCloseable {
             count = Math.multiplyExact(count, dimension);
         }
         return count;
+    }
+
+    /**
+     * Reads a complete supported array without closing the supplied stream.
+     * No buffering or read-ahead is introduced.
+     *
+     * @throws NullPointerException if input is null
+     * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
+     */
+    public static NpyArray read(InputStream input) throws IOException {
+        return read(input, NpyReadOptions.DEFAULT);
+    }
+
+    /**
+     * Reads a complete supported array without closing the supplied stream.
+     * Options fix byte-string padding behavior for the returned array.
+     *
+     * @throws NullPointerException if input or options is null
+     * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
+     */
+    public static NpyArray read(InputStream input, NpyReadOptions options) throws IOException {
+        try (NpyReader reader = open(input, options)) {
+            return NpyArray.read(reader.version, reader.header, reader.dtype,
+                    elementCount(reader.header), reader.decoder, options);
+        }
+    }
+
+    /**
+     * Reads a complete supported array, closing the internally opened stream
+     * on success or failure.
+     *
+     * @throws NullPointerException if path is null
+     * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
+     */
+    public static NpyArray read(Path path) throws IOException {
+        return read(path, NpyReadOptions.DEFAULT);
+    }
+
+    /**
+     * Reads a complete supported array, closing the internally opened stream
+     * on success or failure. Options fix byte-string padding behavior.
+     *
+     * @throws NullPointerException if path or options is null
+     * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
+     */
+    public static NpyArray read(Path path, NpyReadOptions options) throws IOException {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(options, "options");
+        InputStream input = Files.newInputStream(path);
+        NpyArray array;
+        try {
+            array = read(input, options);
+        } catch (IOException | RuntimeException | Error failure) {
+            closeAfterFailure(input, failure);
+            throw failure;
+        }
+        input.close();
+        return array;
     }
 
     /** Returns the NPY format version, including after failure or close. */

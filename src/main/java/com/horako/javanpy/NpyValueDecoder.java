@@ -79,14 +79,16 @@ final class NpyValueDecoder {
     }
 
     BigInteger readUnsignedLong() throws IOException {
+        long bits = readUnsignedLongBits();
+        BigInteger value = BigInteger.valueOf(bits & Long.MAX_VALUE);
+        return bits < 0 ? value.setBit(Long.SIZE - 1) : value;
+    }
+
+    long readUnsignedLongBits() throws IOException {
         ensureReadable(dtype.kind() == NpyDType.Kind.UNSIGNED_INTEGER && width == Long.BYTES);
         long bits = readBits();
-        BigInteger value = BigInteger.valueOf(bits & Long.MAX_VALUE);
-        if (bits < 0) {
-            value = value.setBit(Long.SIZE - 1);
-        }
         remaining--;
-        return value;
+        return bits;
     }
 
     float readFloat() throws IOException {
@@ -124,15 +126,25 @@ final class NpyValueDecoder {
         }
     }
 
+    /** Fills private eager storage without allocating an intermediate element. */
+    void readBytesInto(byte[] destination, int offset) throws IOException {
+        ensureReadable(dtype.kind() == NpyDType.Kind.BYTE_STRING);
+        Objects.checkFromIndexSize(offset, Math.toIntExact(width), destination.length);
+        try {
+            readFully(destination, offset, (int) width, 0);
+            remaining--;
+        } catch (IOException exception) {
+            failure = exception;
+            throw exception;
+        }
+    }
+
     String readString(Charset charset) throws IOException {
         ensureCompatible(dtype.kind() == NpyDType.Kind.BYTE_STRING);
         Objects.requireNonNull(charset, "charset");
         ensureRemaining();
-        CharsetDecoder charsetDecoder = charset.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT);
         try {
-            checkedStringLength(Math.ceil(width * (double) charsetDecoder.maxCharsPerByte()));
+            CharsetDecoder charsetDecoder = byteStringDecoder(charset, width);
             byte[] bytes = readByteString();
             String value = charsetDecoder.decode(ByteBuffer.wrap(bytes, 0, byteStringLength(bytes))).toString();
             remaining--;
@@ -141,6 +153,14 @@ final class NpyValueDecoder {
             failure = exception;
             throw exception;
         }
+    }
+
+    static CharsetDecoder byteStringDecoder(Charset charset, long width) throws IOException {
+        CharsetDecoder decoder = charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        checkedStringLength(Math.ceil(width * (double) decoder.maxCharsPerByte()));
+        return decoder;
     }
 
     String readString() throws IOException {
@@ -206,6 +226,10 @@ final class NpyValueDecoder {
     }
 
     private void readFully(byte[] bytes, int length, long offset) throws IOException {
+        readFully(bytes, 0, length, offset);
+    }
+
+    private void readFully(byte[] bytes, int destinationOffset, int length, long offset) throws IOException {
         // InputStream's default bulk read can suppress I/O failures after partial progress.
         for (int received = 0; received < length; received++) {
             int next = input.read();
@@ -213,7 +237,7 @@ final class NpyValueDecoder {
                 throw new EOFException("Truncated NPY payload: expected " + width
                         + " bytes for an element, received " + (offset + received));
             }
-            bytes[received] = (byte) next;
+            bytes[destinationOffset + received] = (byte) next;
         }
     }
 
