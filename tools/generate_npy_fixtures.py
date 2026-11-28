@@ -35,6 +35,14 @@ def save_unsupported_fixtures() -> None:
         save_fixture(name, array, (1, 0), VALUE_FIXTURE_DIR, allow_pickle=True)
 
 
+def save_eager_fixtures() -> None:
+    save_fixture("v1_empty.npy", np.empty((2, 0, 3), dtype=">i8"), (1, 0))
+    a, b, c = np.indices((2, 3, 4))
+    tensor = (100 * a + 10 * b + c).astype(">i4")[:, np.newaxis, :, :]
+    save_fixture("v1_tensor_c.npy", tensor, (1, 0))
+    save_fixture("v1_tensor_fortran.npy", np.asfortranarray(tensor), (1, 0))
+
+
 def save_string_fixtures() -> None:
     arrays = {
         "bytes_s1.npy": np.array([b"A", b"\xff", b""], dtype="S1"),
@@ -66,6 +74,7 @@ def main() -> None:
         help="generate only the object and StringDType rejection fixtures",
     )
     parser.add_argument("--strings-only", action="store_true", help="generate only S and U fixtures")
+    parser.add_argument("--eager-only", action="store_true", help="generate only empty and higher-rank eager fixtures")
     args = parser.parse_args()
     if np.__version__ != EXPECTED_NUMPY_VERSION:
         raise SystemExit(
@@ -86,6 +95,11 @@ def main() -> None:
         print(f"Generated string NPY fixtures with NumPy {np.__version__}")
         return
 
+    if args.eager_only:
+        save_eager_fixtures()
+        print(f"Generated eager NPY fixtures with NumPy {np.__version__}")
+        return
+
     scalar = np.array(7, dtype=np.dtype("<i4"))
     vector = np.array([1, 2, 3, 4], dtype=np.dtype("<i4"))
     matrix = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.dtype("<i4"))
@@ -98,6 +112,7 @@ def main() -> None:
     save_fixture("v2_matrix_fortran.npy", np.asfortranarray(matrix), (2, 0))
     save_fixture("v3_matrix_c.npy", matrix, (3, 0))
     save_fixture("v3_matrix_fortran.npy", np.asfortranarray(matrix), (3, 0))
+    save_eager_fixtures()
 
     values = {
         "bool.npy": np.array([False, True, False, True], dtype=np.bool_),
