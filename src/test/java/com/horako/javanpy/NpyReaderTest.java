@@ -287,7 +287,7 @@ class NpyReaderTest {
         assertEquals(0, pathInput.calls);
         assertFalse(pathInput.closed);
 
-        for (String descriptor : List.of("|S0", "<U1", "|O", "|V1", "<f2", "invalid")) {
+        for (String descriptor : List.of("|S16777217", "<U4194305", "|O", "|V1", "<f2", "invalid")) {
             byte[] data = npy(descriptor, "(1,)", new byte[]{77});
             ProbeInput invalid = new ProbeInput(data);
             IOException error = assertThrows(IOException.class, () -> NpyReader.open(invalid));
@@ -351,7 +351,7 @@ class NpyReaderTest {
         assertTrue(invalid.closed);
         assertEquals(1, invalid.closeCalls);
 
-        ProbeInput unsupported = new ProbeInput(npy("|S1", "(1,)", new byte[]{99}));
+        ProbeInput unsupported = new ProbeInput(npy("|S16777217", "(1,)", new byte[]{99}));
         assertThrows(IOException.class, () -> NpyReader.open(TrackingPath.forInput(unsupported)));
         assertTrue(unsupported.closed);
         assertEquals(unsupported.bytes.length - 1, unsupported.position);
@@ -385,6 +385,9 @@ class NpyReaderTest {
         assertThrows(IllegalStateException.class, reader::readFloat);
         assertThrows(IllegalStateException.class, reader::readDouble);
         assertThrows(IllegalStateException.class, reader::readBoolean);
+        assertThrows(IllegalStateException.class, reader::readBytes);
+        assertThrows(IllegalStateException.class, reader::readString);
+        assertThrows(IllegalStateException.class, () -> reader.readString(StandardCharsets.UTF_8));
     }
 
     private static void assertFailed(NpyReader reader, ProbeInput input, IOException failure) {
@@ -395,6 +398,10 @@ class NpyReaderTest {
         assertSame(failure, assertThrows(IllegalStateException.class, reader::readFloat).getCause());
         assertSame(failure, assertThrows(IllegalStateException.class, reader::readDouble).getCause());
         assertSame(failure, assertThrows(IllegalStateException.class, reader::readBoolean).getCause());
+        assertSame(failure, assertThrows(IllegalStateException.class, reader::readBytes).getCause());
+        assertSame(failure, assertThrows(IllegalStateException.class, reader::readString).getCause());
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> reader.readString(StandardCharsets.UTF_8)).getCause());
         assertEquals(calls, input.calls);
     }
 

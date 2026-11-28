@@ -35,6 +35,29 @@ def save_unsupported_fixtures() -> None:
         save_fixture(name, array, (1, 0), VALUE_FIXTURE_DIR, allow_pickle=True)
 
 
+def save_string_fixtures() -> None:
+    arrays = {
+        "bytes_s1.npy": np.array([b"A", b"\xff", b""], dtype="S1"),
+        "bytes_s8.npy": np.array([b"", b"A\0B", b"\xe8", "\u017elu\u0165".encode("utf-8")], dtype="S8"),
+        "unicode_u1.npy": np.array(["A", "\U0001f600", ""], dtype="<U1"),
+        "bytes_s0.npy": np.ndarray((3,), dtype="S0"),
+        "unicode_u0.npy": np.ndarray((3,), dtype="U0"),
+    }
+    for marker, order in (("<", "le"), (">", "be")):
+        arrays[f"unicode_u8_{order}.npy"] = np.array(
+            ["", "A\0B", "P\u0159\u00edli\u0161", "\U0001f600", "x\0\0"], dtype=f"{marker}U8"
+        )
+    for name, array in arrays.items():
+        save_fixture(name, array, (1, 0), VALUE_FIXTURE_DIR)
+
+    for version in (1, 2, 3):
+        for kind in ("S", "U"):
+            matrix = np.array([["a", "b", "c"], ["d", "e", "f"]], dtype=f"{kind}2")
+            for order, array in (("c", matrix), ("fortran", np.asfortranarray(matrix))):
+                save_fixture(f"v{version}_{kind.lower()}_matrix_{order}.npy",
+                             array, (version, 0), VALUE_FIXTURE_DIR)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -42,6 +65,7 @@ def main() -> None:
         action="store_true",
         help="generate only the object and StringDType rejection fixtures",
     )
+    parser.add_argument("--strings-only", action="store_true", help="generate only S and U fixtures")
     args = parser.parse_args()
     if np.__version__ != EXPECTED_NUMPY_VERSION:
         raise SystemExit(
@@ -55,6 +79,11 @@ def main() -> None:
     if args.unsupported_only:
         save_unsupported_fixtures()
         print(f"Generated unsupported NPY fixtures with NumPy {np.__version__}")
+        return
+
+    if args.strings_only:
+        save_string_fixtures()
+        print(f"Generated string NPY fixtures with NumPy {np.__version__}")
         return
 
     scalar = np.array(7, dtype=np.dtype("<i4"))
@@ -86,6 +115,7 @@ def main() -> None:
     for name, array in values.items():
         save_fixture(name, array, (1, 0), VALUE_FIXTURE_DIR)
     save_unsupported_fixtures()
+    save_string_fixtures()
 
     print(f"Generated NPY fixtures with NumPy {np.__version__}")
 

@@ -10,16 +10,42 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NpyReaderConsumerTest {
+    @Test
+    void streamsStringsUsingOnlyPublicApi() throws IOException {
+        try (InputStream input = getClass().getResourceAsStream(
+                "/com/horako/javanpy/npy-values/bytes_s1.npy")) {
+            assertNotNull(input);
+            try (NpyReader reader = NpyReader.open(input)) {
+                assertEquals("A", reader.readString(StandardCharsets.US_ASCII));
+                assertArrayEquals(new byte[]{(byte) 0xff}, reader.readBytes());
+                assertEquals("", reader.readString(StandardCharsets.UTF_8));
+                assertFalse(reader.hasNext());
+            }
+        }
+        try (InputStream input = getClass().getResourceAsStream(
+                "/com/horako/javanpy/npy-values/unicode_u1.npy")) {
+            assertNotNull(input);
+            try (NpyReader reader = NpyReader.open(input)) {
+                assertEquals("A", reader.readString());
+                assertEquals("\ud83d\ude00", reader.readString());
+                assertEquals("", reader.readString());
+                assertFalse(reader.hasNext());
+            }
+        }
+    }
+
     @Test
     void usesOnlyPublicApiFromAnotherPackage(@TempDir Path temp) throws IOException {
         Path path = temp.resolve("array.npy");
