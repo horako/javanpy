@@ -26,6 +26,12 @@ javanpy is a Java library for reading NumPy `.npy` files.
 - Prefer simple, maintainable implementations and follow standard Java conventions.
 - Do not introduce new runtime dependencies without approval.
 - Include appropriate tests for every feature and bug fix.
+- When implementing or reviewing stream reads, preserve and propagate original
+  `IOException` failures; never assume inherited `InputStream` bulk-read methods
+  preserve exceptions after partial progress. Test streams that override only
+  `read()`, including transient failures. Verify permanent reader invalidation
+  where required by its contract and no additional stream reads after failure.
+  Preserve exact payload boundaries and avoid hidden read-ahead.
 - Run `mvn test` after code changes.
 - Do not change public APIs without explicit approval.
 - Stay within the scope of the current issue or task.
