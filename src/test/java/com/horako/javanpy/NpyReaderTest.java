@@ -1,6 +1,7 @@
 package com.horako.javanpy;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
@@ -378,6 +379,207 @@ class NpyReaderTest {
         assertSame(failedBoth.closeFailure, failure.getSuppressed()[0]);
     }
 
+    @Test
+    void readAndCloseFailuresAreIdentitySafeWithTryWithResources() throws IOException {
+        for (boolean same : List.of(true, false)) {
+            ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2}));
+            NpyReader reader = NpyReader.open(TrackingPath.forInput(input));
+            int position = input.position;
+            int calls = input.calls;
+            input.failAt = position + 1;
+            input.transientFailure = true;
+            input.closeFailure = same ? input.failure : new IOException("close failed");
+
+            IOException failure = assertThrows(IOException.class, () -> {
+                try (reader) {
+                    reader.readLong();
+                }
+            });
+
+            assertSame(input.failure, failure);
+            assertEquals(same ? 0 : 1, failure.getSuppressed().length);
+            if (!same) {
+                assertSame(input.closeFailure, failure.getSuppressed()[0]);
+            }
+            assertTrue(input.closed);
+            assertEquals(1, input.closeCalls);
+            assertEquals(position + 1, input.position);
+            assertEquals(calls + 2, input.calls);
+            assertFailed(reader, input, failure);
+            reader.close();
+            assertEquals(1, input.closeCalls);
+            assertEquals(calls + 2, input.calls);
+        }
+    }
+
+    @Test
+    void caughtReadFailureSuppressesOnlyIdenticalCloseFailure() throws IOException {
+        for (boolean same : List.of(true, false)) {
+            ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2}));
+            NpyReader reader = NpyReader.open(TrackingPath.forInput(input));
+            int calls = input.calls;
+            input.failAt = input.position + 1;
+            input.transientFailure = true;
+            input.closeFailure = same ? input.failure : new IOException("close failed");
+
+            Executable action = () -> {
+                try (reader) {
+                    assertSame(input.failure, assertThrows(IOException.class, reader::readLong));
+                    assertFailed(reader, input, input.failure);
+                }
+            };
+            if (same) {
+                assertDoesNotThrow(action);
+            } else {
+                assertSame(input.closeFailure, assertThrows(IOException.class, action));
+            }
+
+            assertEquals(0, input.failure.getSuppressed().length);
+            assertTrue(input.closed);
+            assertEquals(1, input.closeCalls);
+            assertEquals(calls + 2, input.calls);
+            assertFailed(reader, input, input.failure);
+            reader.close();
+            assertEquals(1, input.closeCalls);
+            assertEquals(calls + 2, input.calls);
+        }
+    }
+
+    @Test
+    void closeOnlyFailurePropagatesWithoutReadingAndCloseRemainsIdempotent() throws IOException {
+        ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2}));
+        input.closeFailure = new IOException("close failed");
+        NpyReader reader = NpyReader.open(TrackingPath.forInput(input));
+        int calls = input.calls;
+        int position = input.position;
+
+        assertSame(input.closeFailure, assertThrows(IOException.class, () -> {
+            try (reader) {
+                assertTrue(reader.hasNext());
+            }
+        }));
+
+        reader.close();
+        assertTrue(input.closed);
+        assertEquals(1, input.closeCalls);
+        assertEquals(calls, input.calls);
+        assertEquals(position, input.position);
+        assertClosed(reader);
+        assertEquals(calls, input.calls);
+    }
+
+    @Test
+    void successfulPayloadReadPreservesCloseFailureWithoutAdditionalReads() throws IOException {
+        ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2, 99}));
+        input.closeFailure = new IOException("close failed");
+        NpyReader reader = NpyReader.open(TrackingPath.forInput(input));
+        int calls = input.calls;
+        int position = input.position;
+
+        assertSame(input.closeFailure, assertThrows(IOException.class, () -> {
+            try (reader) {
+                assertEquals(0x0201, reader.readLong());
+                assertFalse(reader.hasNext());
+            }
+        }));
+
+        assertTrue(input.closed);
+        assertEquals(1, input.closeCalls);
+        assertEquals(calls + 2, input.calls);
+        assertEquals(position + 2, input.position);
+        assertEquals(0, input.closeFailure.getSuppressed().length);
+        reader.close();
+        assertEquals(1, input.closeCalls);
+        assertClosed(reader);
+        assertEquals(calls + 2, input.calls);
+    }
+
+    @Test
+    void unrelatedBodyFailureAfterCaughtReadFailurePreservesCleanupIdentity() throws IOException {
+        for (boolean same : List.of(true, false)) {
+            ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2}));
+            NpyReader reader = NpyReader.open(TrackingPath.forInput(input));
+            int calls = input.calls;
+            int position = input.position;
+            input.failAt = position + 1;
+            input.transientFailure = true;
+            input.closeFailure = same ? input.failure : new IOException("close failed");
+            RuntimeException failure = new RuntimeException("body failed");
+
+            assertSame(failure, assertThrows(RuntimeException.class, () -> {
+                try (reader) {
+                    try {
+                        reader.readLong();
+                        fail("Expected payload read to fail");
+                    } catch (IOException exception) {
+                        assertSame(input.failure, exception);
+                    }
+                    throw failure;
+                }
+            }));
+
+            assertEquals(same ? 0 : 1, failure.getSuppressed().length);
+            if (!same) {
+                assertSame(input.closeFailure, failure.getSuppressed()[0]);
+            }
+            assertEquals(0, input.failure.getSuppressed().length);
+            assertTrue(input.closed);
+            assertEquals(1, input.closeCalls);
+            assertEquals(position + 1, input.position);
+            assertEquals(calls + 2, input.calls);
+            assertFailed(reader, input, input.failure);
+            reader.close();
+            assertEquals(1, input.closeCalls);
+            assertEquals(calls + 2, input.calls);
+        }
+    }
+
+    @Test
+    void readFailureCleanupNeverClosesCallerOwnedStream() throws IOException {
+        ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2}));
+        NpyReader reader = NpyReader.open(input);
+        int calls = input.calls;
+        int position = input.position;
+        input.failAt = position + 1;
+        input.transientFailure = true;
+        input.closeFailure = input.failure;
+
+        assertSame(input.failure, assertThrows(IOException.class, () -> {
+            try (reader) {
+                reader.readLong();
+            }
+        }));
+
+        reader.close();
+        assertFalse(input.closed);
+        assertEquals(0, input.closeCalls);
+        assertEquals(0, input.failure.getSuppressed().length);
+        assertEquals(calls + 2, input.calls);
+        assertEquals(position + 1, input.position);
+        assertFailed(reader, input, input.failure);
+        assertEquals(2, input.read());
+    }
+
+    @Test
+    void unrelatedBodyFailureRetainsIdentityAndSuppressesCloseFailure() throws IOException {
+        ProbeInput input = new ProbeInput(npy("<i2", "()", new byte[]{1, 2}));
+        input.closeFailure = new IOException("close failed");
+        NpyReader reader = NpyReader.open(TrackingPath.forInput(input));
+        int calls = input.calls;
+        RuntimeException failure = new RuntimeException("body failed");
+
+        assertSame(failure, assertThrows(RuntimeException.class, () -> {
+            try (reader) {
+                throw failure;
+            }
+        }));
+
+        assertEquals(1, failure.getSuppressed().length);
+        assertSame(input.closeFailure, failure.getSuppressed()[0]);
+        assertEquals(1, input.closeCalls);
+        assertEquals(calls, input.calls);
+    }
+
     private static void assertClosed(NpyReader reader) {
         assertThrows(IllegalStateException.class, reader::hasNext);
         assertThrows(IllegalStateException.class, reader::readLong);
@@ -443,6 +645,7 @@ class NpyReaderTest {
         private final IOException failure = new IOException("injected read failure");
         private IOException closeFailure;
         private int failAt = -1;
+        private boolean transientFailure;
         private int position;
         private int calls;
         private int closeCalls;
@@ -459,6 +662,9 @@ class NpyReaderTest {
                 throw new IOException("stream closed");
             }
             if (position == failAt) {
+                if (transientFailure) {
+                    failAt = -1;
+                }
                 throw failure;
             }
             return position == bytes.length ? -1 : Byte.toUnsignedInt(bytes[position++]);

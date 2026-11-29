@@ -416,15 +416,23 @@ public final class NpyReader implements AutoCloseable {
      * Closes this reader without draining the payload. Only a stream opened by
      * the path overload is closed. Repeated calls do nothing, even if closing
      * the owned stream previously failed.
+     * A close failure identical to an already propagated read failure is not
+     * thrown again, preventing try-with-resources self-suppression.
      *
-     * @throws IOException if closing an owned stream fails
+     * @throws IOException if closing an owned stream fails with a distinct exception
      */
     @Override
     public void close() throws IOException {
         if (!closed) {
             closed = true;
             if (ownsInput) {
-                input.close();
+                try {
+                    input.close();
+                } catch (IOException exception) {
+                    if (exception != decoder.failure()) {
+                        throw exception;
+                    }
+                }
             }
         }
     }
