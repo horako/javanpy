@@ -855,6 +855,12 @@ Logical access therefore returns the same value for the same coordinates regardl
 - `open(Path)` returns a closeable reader; construction failure closes the newly opened stream.
 - Closing a reader early does not drain its input. After early close or failure, the stream may be positioned partway through the payload.
 
+Scalar and structured reader close operations do not rethrow a close `IOException`
+that is the same instance as an already propagated read failure, preventing Java
+try-with-resources self-suppression. Distinct close failures propagate (and are
+suppressed by try-with-resources when its body also fails); close-only failures
+propagate directly. Closing remains idempotent even after a close failure.
+
 These behaviors require explicit tests for success, failure, and early termination.
 
 ### Memory
