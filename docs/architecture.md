@@ -9,15 +9,16 @@ Provide a Java 21 API for reading NumPy `.npy` arrays from non-seekable streams 
 - Numeric, boolean, and fixed-width string dtypes.
 - Explicit resource ownership and bounded streaming memory.
 - Compatibility with the existing `NpyFormat`, `NpyHeader`, and `NpyVersion` APIs.
-- Structured numeric dtype inspection at any rank, rank-one record streaming,
-  and eager native-width field columns with immutable snapshots and serialized padding.
+- Structured numeric and fixed-width string dtype inspection at any rank,
+  rank-one mixed numeric/string record streaming, and eager native-width numeric,
+  flat S and validated U field columns with immutable snapshots and serialized padding.
 
 Python pickle deserialization is out of scope.
 
 ## Public API sketch
 
-The numeric/boolean and fixed-width string eager APIs and streaming APIs below
-are implemented. Stage 2 adds eager `S` and `U` without changing streaming contracts.
+The scalar numeric/boolean and fixed-width string eager and streaming APIs below
+are implemented. Scalar eager S/U support preserves the streaming contracts.
 
 The approved fixed-width string accessors on `NpyReader` are:
 
@@ -281,7 +282,7 @@ New metadata types are immutable, with package-private header/dtype construction
 The lookup uses exact decoded names, without trimming, case folding or Unicode
 normalization. A missing field raises `IllegalArgumentException`; a null name
 raises `NullPointerException`. Public field construction rejects empty names,
-nonnumeric types and negative/overflowing byte ranges. Layout construction also
+types other than numeric/`S`/`U` and negative/overflowing byte ranges. Layout construction also
 rejects duplicates, overlaps, out-of-order fields and fields beyond record size.
 
 Structured field-name parsing explicitly rejects Python surrogate-valued Unicode
@@ -308,11 +309,12 @@ The purpose-built grammar accepts a list of two-item field tuples:
 ```
 
 Trailing commas are accepted in lists and field tuples. Named fields support
-only `i1/i2/i4/i8`, `u1/u2/u4/u8` and `f4/f8`, under the existing scalar byte-order
-rules. Unnamed entries must be `|Vn` padding, with nonnegative ASCII-digit widths;
+`i1/i2/i4/i8`, `u1/u2/u4/u8`, `f4/f8`, `S` and `U`, under the existing scalar dtype
+rules. String metadata support was added in Issue #21 Stage 1, described below.
+Unnamed entries must be `|Vn` padding, with nonnegative ASCII-digit widths;
 zero widths and leading zeroes are allowed. Padding is not exposed as a field.
 Cumulative offsets and total record size are checked `long` values. At least one
-named numeric field is required.
+named supported field is required.
 
 NumPy serializes supported offsets-dictionary and `align=True` layouts as
 descriptor lists with unnamed void padding, including trailing padding. We
@@ -323,7 +325,7 @@ validator independently rejects those layouts.
 
 Nested structures, subarrays (including a third field-tuple item), titles/aliases,
 arbitrary dtype-constructor tuples/dictionaries, named void fields, booleans,
-strings/Unicode, objects/pickle, complex and datetime/timedelta fields are
+objects/pickle, complex and datetime/timedelta fields are
 explicitly unsupported. Parsing does not evaluate Python or recursively interpret
 arbitrary literals. Existing scalar header grammar and dtype validation placement
 are unchanged: scalar headers still accept descriptor strings independently of
@@ -374,6 +376,8 @@ decoder integration tests verify permanent failure without further stream reads.
 
 ### Stage 3: structured streaming and record snapshots (implemented)
 
+This numeric implementation is extended for string fields in Issue #21 Stage 2 below.
+
 The additive public factories are:
 
 ```java
@@ -384,7 +388,7 @@ public static NpyStructuredReader openStructured(Path path, NpyReadOptions optio
 ```
 
 They are declared on `NpyReader`; existing scalar factories remain unchanged.
-Options are validated but currently have no effect on numeric structured fields.
+Options have no effect on numeric fields; Issue #21 Stage 2 below adds S padding handling.
 Initialization parses the version once and shares the structured header parser,
 then requires rank one and checks `count * recordWidth` for `long` overflow,
 before payload consumption. Empty rank-one arrays are supported, including
@@ -415,7 +419,7 @@ index lookup reuses the dtype's exact name map instead of allocating a name map
 per snapshot. Integer interpretation, unsigned widening, float conversions and
 exact uint64 access reuse `NpyNumericDecoder` without stream I/O.
 
-Record getters are `dtype()`, `getLong(String)`, `getUnsignedLong(String)`,
+Numeric record getters are `getLong(String)`, `getUnsignedLong(String)`,
 `getUnsignedLongBits(String)`, `getFloat(String)` and `getDouble(String)`.
 Compatibility matches scalar typed reads exactly: `getLong` accepts signed
 integers and unsigned widths below eight, the uint64 getters require u8, and
@@ -434,7 +438,7 @@ distinct failures; if the same exception instance was already propagated by
 `readRecord()`, it is not rethrown from close, preventing try-with-resources
 self-suppression. Close remains idempotent even when it fails.
 
-Memory is proportional to field count, not record width or total record count:
+For numeric-only layouts, memory is proportional to field count, not record width or total record count:
 eight bytes of primitive scratch, eight bytes per field of reusable staging,
 and eight bytes per field for each retained snapshot, excluding object overhead.
 No eager columns or new allocation budget are introduced.
@@ -452,7 +456,8 @@ byte 8193 of an 8200-byte `<U2050` element.
 
 `NpyReader.readStructured` has the same four `Path`/`InputStream`, with/without
 `NpyReadOptions` overloads as structured opening and returns `NpyStructuredArray`.
-It accepts rank-one numeric structures, including empty arrays. All existing
+It accepts rank-one numeric structures, extended to S/U by Issue #21 Stage 3 below,
+including empty arrays. All existing
 scalar eager factories, integer storage and allocation accounting are unchanged.
 
 The immutable parent exposes `version()`, the original structured `header()`,
@@ -489,7 +494,7 @@ Native column representations are:
 | f4 | `float[]` |
 | f8 | `double[]` |
 
-`NpyArray.fromOwnedNumericColumn` takes exclusive ownership of validated completed
+`NpyArray.fromOwnedColumn` takes exclusive ownership of collectively preflighted completed
 columns and immutable shared strides, with no cloning. No mutable aliases leave
 the loading code. Native integer access widens raw bits with the shared signed
 or unsigned operations; existing scalar `long[]` reads and exports retain their
@@ -538,7 +543,218 @@ defensive exports, metadata provenance, coordinates and external-package usage.
 
 All four stages are implemented and require review before release. Structured
 value APIs accept rank one only; metadata inspection is not rank-restricted.
-Structured strings, booleans, nested structures and subarrays remain unsupported.
+Issue #21 below extends eager fields to S/U. Structured booleans, nested structures
+and subarrays remain unsupported.
+
+## Structured strings: Issue #21
+
+### Stage 1: metadata and header parsing (implemented)
+
+Structured metadata accepts named scalar `S` and `U` fields alongside numeric
+fields. The parser reuses `NpyDType.parse` without changing scalar grammar,
+width validation, descriptor spelling or byte-order semantics. `Sn` occupies
+`n` bytes; `Un` occupies `4 * n` bytes with checked arithmetic. For example:
+
+```text
+[('city', '<U20'), ('population', '<i4'), ('country', '|S2')]
+```
+
+has offsets 0, 80 and 84 and record width 86. Both endian orders for `U` are
+accepted, as are native/omitted markers. The independent marker is valid only
+for zero-width `U`. Metadata parsing imposes no value-decoder string allocation
+limits and still accepts arbitrary shape ranks without computing payload size.
+
+`NpyStructuredField` now accepts numeric, `BYTE_STRING` and `UNICODE` kinds.
+Named `S0` and `U0` fields retain their identity and declaration order but advance
+the offset by zero. Multiple zero-width fields may share an offset with the next
+field. Entirely zero-byte records containing named zero-width string fields are
+valid: record size is nonnegative, rather than strictly positive. Empty field
+lists, padding-only records, duplicate names, overlapping/out-of-order fields,
+out-of-bounds ranges and overflowing layouts remain invalid.
+
+Unnamed `|Vn` padding and exact original descriptor expressions are preserved.
+There is no inferred native alignment. Field-name lookup and Python
+surrogate-valued code-point restrictions are unchanged. Nested structures,
+subarrays, titles/aliases, objects/pickle, booleans and other unsupported kinds
+remain rejected. Scalar header parsing continues to reject structured descriptor
+lists and to parse scalar descriptor strings independently of dtype validation.
+`NpyReadOptions` is unchanged.
+
+Stage 1 initially rejected every string layout in shared reader initialization.
+Stage 2 replaced this temporary gate with streaming support and a dedicated
+eager-only gate; Stage 3 removes that final gate. Caller/path ownership and identity-safe failure
+cleanup remain unchanged.
+
+Ten new checked-in NumPy 2.3.3 fixtures cover mixed numeric/string metadata,
+both Unicode endian orders, zero-width fields and zero-byte records, empty arrays
+and explicit offsets/nonzero padding, with mixed/empty/zero cases in NPY v1/v2/v3.
+JUnit tests additionally cover scalar parsing regressions, malformed and
+unsupported descriptors, exact name identity, header boundaries, original
+transient I/O failures and the then-required eager structured string rejection paths.
+Maven never invokes Python or NumPy.
+
+### Stage 2: shared strings and structured streaming (implemented)
+
+`NpyStringDecoder` is a stateless package-private helper shared by scalar and
+structured readers and scalar eager string access. It owns per-element width
+validation, trailing S byte padding, fresh strict charset decoder creation,
+conservative UTF-16 size validation and endian-aware UTF-32/UCS-4 decoding.
+Unicode chunks stay within one field, validate every scalar value, preserve
+embedded NUL/BOM/noncharacters and always remove trailing zero slots.
+Exact byte reads reuse `NpyNumericDecoder` single-byte operations, never inherited
+bulk reads that can conceal a transient `IOException` after partial progress.
+No stateful `NpyValueDecoder` is created for a structured field.
+
+The only new public methods are:
+
+```java
+public byte[] getBytes(String fieldName);
+public String getString(String fieldName);
+public String getString(String fieldName, Charset charset) throws IOException;
+```
+
+They are declared on `NpyRecord`. Raw/charset access requires S; no-charset string
+access requires U. Name lookup and dtype checks precede charset checks. S getters
+honor the reader's immutable padding option, then optionally decode with REPORT
+for malformed/unmappable input, including final flush. Each charset conversion
+uses a fresh decoder and an element-limited read-only buffer; neither conversion
+failure nor a hostile decoder can change a snapshot or reader state. U is decoded
+and validated before record publication, never lazily in a getter.
+Existing numeric accessors, scalar public APIs and read-option contracts are unchanged.
+
+Structured initialization validates rank and checked `count * recordWidth`, using
+a zero-width guard rather than division by zero. Nonempty fields share the scalar
+16 MiB serialized element limit; empty arrays accept wider supported descriptors
+without allocating value storage. The existing 16 Mi UTF-16 code-unit conversion
+limit is also shared. Record exhaustion is always shape-driven: S0/U0 and entire
+zero-byte records consume no stream bytes or EOF probes, including when multiple
+fields share the next positive-width field's offset.
+
+The numeric-only path retains the eight-byte scratch array and one reusable
+`long[]`; it allocates no string containers. On the first record request, layouts
+with S additionally allocate a field-indexed `byte[][]` with reusable full-width
+buffers created as each S field is reached. Layouts with U allocate a field-indexed
+`String[]`; UCS-4 decoding uses at most 8192 chunk bytes per active field. Empty
+arrays allocate none of this workspace. Padding still uses eight scratch bytes,
+not allocations proportional to record width.
+
+After all fields and trailing padding succeed, the reader advances its count and
+constructs the snapshot: numeric slots and U reference containers are cloned,
+and S buffers are deep-copied. Strings themselves are immutable. Subsequent reads,
+partial failures and close cannot mutate completed records; S exports always
+copy. Retained decoding memory is proportional to field count and current string
+widths, not array length or serialized padding. Caller-retained snapshots consume
+additional memory. No new streaming aggregate allocation budget is introduced.
+
+`NpyStructuredReader` retains its independent lifecycle, count and original
+failure. I/O and invalid-U failures permanently invalidate it before publication;
+later reads/hasNext do no I/O. Charset getter failures do not invalidate anything.
+Caller streams remain open, path streams close safely, and identity-safe cleanup,
+metadata access after failure/close and no buffering/read-ahead/draining are unchanged.
+
+Stage 2 temporarily rejected S/U fields in eager preflight, including empty arrays
+and zero-byte layouts. Stage 3 replaces that gate with the aggregate string-aware
+preflight and storage below. Nonempty over-wide fields or payload overflow may
+already be rejected during reader initialization.
+
+Two additional NumPy 2.3.3 value fixtures cover raw/non-UTF-8 S bytes, embedded
+NUL, padding, Czech/supplementary text, both U byte orders and consecutive
+zero-width fields before a numeric field. New structured U0 fixture descriptors
+are explicitly little-endian for reproducible bytes on any generator host;
+synthetic headers preserve native-order parsing and decoding coverage.
+JUnit tests exercise these and Stage 1 fixtures, per-byte string/padding truncation
+and transient failures, second-chunk Unicode failures, invalid scalar values,
+strict/stateful/hostile charsets, snapshots, exact concatenated-file boundaries,
+zero-byte counts through Long.MAX_VALUE, extreme padding, ownership/cleanup and
+external-package API consumption. Maven requires neither Python nor NumPy.
+
+### Stage 3: eager structured strings (implemented)
+
+`NpyStructuredArray` accepts mixed numeric/S/U fields using the existing
+`NpyReader.readStructured` factories and `NpyArray` accessors/exports. No public
+method or read option is added. Numeric columns remain native-width primitive
+arrays; S columns use full-width private flat `byte[]`, and U columns use private
+`String[]` of validated immutable values. Physical record order is preserved.
+
+The loader calls the same `NpyStructuredReader.readRecordBits()` loop as streaming.
+Only after all fields and padding succeed does it scatter numeric bits, copy
+current S buffers into final flat columns and retain current immutable U values.
+Package-private reader bridges copy bytes without exposing reusable mutable
+storage and return immutable Unicode strings; there is no second string decoder,
+per-field stateful scalar decoder or per-record `NpyRecord` allocation.
+
+`NpyArray.fromOwnedColumn` adopts collectively preflighted completed columns,
+the shared stride array and immutable read options without whole-column copies.
+Each exact-name lookup returns the same cached projection with derived scalar
+metadata. S exports are deep defensive copies, U exports copy the reference
+array, and no mutable backing escapes. `getRecord` copies selected S values,
+retains immutable U values and uses numeric bits to construct an independent
+immutable snapshot. Record charset conversion checks the original declared width,
+even when the snapshot already contains padding-trimmed S bytes.
+
+The configured padding policy applies equally to projections and records.
+S has no implicit charset; a fresh strict decoder receives bounded read-only
+input, and malformed conversion affects only that getter. U decoding validates
+scalar values eagerly, preserves embedded NUL and always removes trailing zero
+slots. The 16 MiB encoded-element and 16 Mi UTF-16 conversion limits are unchanged.
+S0/U0 and entire zero-byte records are shape-counted without reading or probing
+input. Empty arrays allocate no record workspace, including huge valid descriptors.
+Value support remains rank-one; all existing unsupported field kinds remain rejected.
+
+#### Exact conservative aggregate preflight
+
+Define `N` as record count, `F` as total named field count, `r` as rank (one),
+`s`/`u` as counts of S/U fields, `S` as the sum of S encoded widths, and `W` as
+the largest U encoded width (zero when absent). Before payload reads or column
+allocation, checked arithmetic enforces this single total at or below 256 MiB:
+
+```text
+D = sum(numeric native widths) + S + sum_U(encodedWidth + 104)
+
+8*r + 64*(s+u) + N*D
++ (N == 0 ? 0 :
+    8*F + 8
+    + (s == 0 ? 0 : 8*F + S)
+    + (u == 0 ? 0 : 8*F + 4*W + 16*1024 + 256))
+```
+
+The `104` is an eight-byte U reference plus 96 bytes of conservative object/backing
+overhead; encoded width bounds worst-case UTF-16 content. Each string column's
+64-byte reserve covers array/staging overhead. Nonempty workspace includes one
+numeric bit slot per named field plus eight scratch bytes, field-indexed S/U
+references, all reusable S buffers, and one peak Unicode workspace. Unicode fields
+decode sequentially, so their workspaces use the maximum, not the sum; staged
+immutable strings are reused in columns, not copied. The Unicode reserve retains
+the scalar formula for bounded chunk storage and conservative builder
+growth/inflation/copying. Numeric-only accounting reduces exactly to Issue #19's
+formula above; scalar eager accounting is unchanged.
+
+For `N == 0`, `N*D` is zero without computing per-element widths/content/workspace;
+only shared strides and 64 bytes per string field are reserved. Zero-width S-only
+records have zero per-record content cost, without division by zero. Every column
+length must fit a Java array, including each flat S product `N * encodedWidth`.
+Serialized payload products and aggregate additions/multiplications are checked;
+arithmetic/capacity/budget failures raise explanatory `IOException` before payload
+consumption. There are no independent per-field budgets.
+
+Padding contributes to checked serialized length, not retained columns.
+Parsed/derived metadata, unreserved JVM object/array overhead and caller-requested
+exports, snapshots and charset conversions remain excluded. This conservative
+model can reject actual strings that would fit and is not a heap guarantee;
+`OutOfMemoryError` is never caught.
+
+Stream ownership, exact boundaries, original I/O identity, permanent reader failure
+and identity-safe cleanup are unchanged. No partial array escapes. New v1/v2/v3
+NumPy fixtures exercise multiple differently sized S fields, both U byte orders,
+Czech/supplementary text, embedded NUL, malformed charset bytes and nonzero
+leading/inter-field/trailing padding. Tests also cover backing ownership/caching,
+deep exports/snapshots, exact budget and plus-one boundaries, aggregate overflow,
+empty enormous descriptors, every record byte's truncation/transient failure,
+cleanup suppression and external-package APIs. Preflight boundary tests allocate
+no maximum-sized columns. The successful 16 MiB S/U decoding regression runs once,
+with supplementary Unicode and generated input rather than a large fixture.
+All 33 structured NumPy fixtures have a byte-for-byte reproduction check;
+Python/NumPy are not used by Maven.
 
 ## Dtype compatibility
 
@@ -554,14 +770,14 @@ Structured strings, booleans, nested structures and subarrays remain unsupported
 | Fixed-width Unicode (`U`) | `String` | Decode endian-aware UCS-4 into Java strings. |
 | `T` / `StringDType` | Unsupported initially | Do not infer a wire format or deserialize pickle. |
 | Object (`O`) | Unsupported | Never deserialize Python pickle. |
-| Structured dtypes | `NpyRecord` snapshots / `NpyStructuredArray` | Metadata accepts any rank; structured streaming/eager value APIs accept rank-one numeric records. |
+| Structured dtypes | `NpyRecord` snapshots / `NpyStructuredArray` | Metadata accepts any rank; rank-one streaming and eager loading accept numeric/S/U fields. |
 | Other dtypes | Unsupported initially | Fail explicitly. |
 
 Preserve the original dtype descriptor, including byte-order information. Multi-byte numeric and Unicode values are decoded using their declared byte order. Validate dtype widths and byte-order markers before consuming payload.
 
 ## String semantics
 
-The following semantics apply to both streaming and eager string access.
+The following semantics apply to scalar and structured streaming/eager strings.
 
 For `S`, streaming `readBytes()` strips trailing NUL padding when using the
 default `NpyReadOptions`. Set `preserveStringPadding` to `true` in the options
@@ -569,7 +785,16 @@ passed to `NpyReader.open(...)` or `NpyReader.read(...)` to preserve the complet
 sequence, including trailing NUL bytes. Embedded NUL bytes are always preserved.
 Eager `getBytes` and `getString(Charset, ...)` use the same padding semantics.
 
-The NPY dtype alone cannot distinguish trailing NUL padding from actual trailing NUL content. Consequently, the default treats trailing NUL bytes as padding; preserving them requires `preserveStringPadding`. `readString(Charset)` decodes exactly the byte sequence selected by `readBytes()`, with padding handling **before** charset decoding. It uses a fresh `CharsetDecoder` per element with both malformed and unmappable actions set to `REPORT`, including end-of-input and flushing. Errors propagate as `CharacterCodingException` subclasses and permanently invalidate the reader. There is no implicit charset, cross-element decoder state or character-level trimming.
+The NPY dtype alone cannot distinguish trailing NUL padding from actual trailing
+NUL content. Consequently, the default treats trailing NUL bytes as padding;
+preserving them requires `preserveStringPadding`. `readString(Charset)` decodes
+exactly the byte sequence selected by `readBytes()`, with padding handling
+**before** charset decoding. It uses a fresh `CharsetDecoder` per element with
+both malformed and unmappable actions set to `REPORT`, including end-of-input
+and flushing. Errors propagate as `CharacterCodingException` subclasses.
+Scalar streaming conversion failures permanently invalidate the scalar reader;
+completed record/array getter failures do not invalidate anything.
+There is no implicit charset, cross-element decoder state or character-level trimming.
 
 Byte trimming can invalidate a multibyte encoding: `S2` bytes `41 00` become a
 single incomplete byte for UTF-16LE with default options; preserving padding
@@ -581,9 +806,10 @@ For `U`, expose Java `String` values. Decode four-byte slots explicitly as endia
 Remaining elements are tracked independently of payload bytes, so a nonempty
 shape can contain multiple zero-width values.
 
-String decoding policy and streaming failure accounting belong to
-`NpyValueDecoder`, which reuses `NpyNumericDecoder` for exact reads and bit
-assembly; `NpyReader` only checks its lifecycle and delegates. Read
+String mechanics belong to shared `NpyStringDecoder`; scalar failure accounting
+belongs to `NpyValueDecoder`, while structured failure accounting belongs to
+`NpyStructuredReader`. Exact reads and bit assembly reuse `NpyNumericDecoder`;
+`NpyReader` checks its scalar lifecycle and delegates. Read
 options are immutable for the decoder/array lifetime. Streaming string storage
 is allocated lazily during reads; eager backing is preflighted and allocated once.
 Streaming `S` reads use an element-sized byte array; eager `S` loading writes

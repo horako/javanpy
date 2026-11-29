@@ -153,6 +153,62 @@ def save_structured_streaming_fixtures() -> None:
         save_fixture(f"v1_stream_{name}.npy", array, (1, 0), STRUCTURED_FIXTURE_DIR)
 
 
+def save_structured_string_fixtures() -> None:
+    STRUCTURED_FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
+    mixed = np.zeros(2, dtype=[
+        ("city", "<U20"), ("population", "<i4"), ("country", "|S2"),
+        ("unicode_be", ">U3"), ("bytes_zero", "S0"), ("unicode_zero", "<U0"),
+    ])
+    mixed["city"] = ["Praha", "P\u0159\u00edbram"]
+    mixed["population"] = [1400000, 33000]
+    mixed["country"] = [b"CZ", b"CZ"]
+    mixed["unicode_be"] = ["A\0B", "\U0001f600"]
+    zero = np.zeros(3, dtype=[("bytes", "S0"), ("unicode", "<U0")])
+    assert mixed.dtype.fields["bytes_zero"][0].itemsize == 0
+    assert mixed.dtype.fields["unicode_zero"][0].itemsize == 0
+    assert zero.dtype.itemsize == 0
+    for version in (1, 2, 3):
+        for name, array in (("string_mixed", mixed), ("string_empty", mixed[:0]), ("string_zero", zero)):
+            save_fixture(f"v{version}_{name}.npy", array, (version, 0), STRUCTURED_FIXTURE_DIR)
+
+    padded = np.zeros(2, dtype={
+        "names": ["bytes_zero", "city", "country", "unicode_zero", "population"],
+        "formats": ["S0", ">U2", "S2", "<U0", "<i4"],
+        "offsets": [3, 3, 14, 16, 20], "itemsize": 28,
+    })
+    padded.view("u1")[:] = 0xa5
+    padded["city"] = ["A", "\U0001f600"]
+    padded["country"] = [b"CZ", b"GB"]
+    padded["population"] = [7, 42]
+    save_fixture("v1_string_padded.npy", padded, (1, 0), STRUCTURED_FIXTURE_DIR)
+
+    values = np.zeros(3, dtype=[
+        ("bytes", "S8"), ("text_le", "<U6"), ("text_be", ">U6"),
+        ("zero_s", "S0"), ("zero_u", "<U0"), ("number", ">i2"),
+    ])
+    values["bytes"] = [b"A\0B\0", "P\u0159\u00ed".encode("utf-8"), b"\xff\x80"]
+    values["text_le"] = ["A\0B", "P\u0159\u00ed", "\U0001f600"]
+    values["text_be"] = ["\U0001f600\0Z", "\u017dlu\u0165", "\ufeff\ufdd0\U0010ffff"]
+    values["number"] = [-1, 0x1234, -32768]
+    for version in (1, 3):
+        save_fixture(f"v{version}_string_values.npy", values, (version, 0), STRUCTURED_FIXTURE_DIR)
+
+    columns = np.zeros(3, dtype={
+        "names": ["short", "city", "long", "unicode_be", "tag", "population"],
+        "formats": ["S2", "<U8", "S7", ">U3", "S1", ">i4"],
+        "offsets": [2, 4, 39, 48, 60, 64], "itemsize": 72,
+    })
+    columns.view("u1")[:] = 0xa5
+    columns["short"] = [b"A", b"BC", b"DE"]
+    columns["city"] = ["P\u0159\u00edbram", "\U0001f600\0Z", "Brno"]
+    columns["long"] = [b"K\0X", "P\u0159\u00ed".encode("utf-8"), b"\xffQ\0R"]
+    columns["unicode_be"] = ["\U0001f600", "A\0B", "\u017d"]
+    columns["tag"] = [b"!", b"?", b"#"]
+    columns["population"] = [7, -42, 33000]
+    for version in (1, 2, 3):
+        save_fixture(f"v{version}_string_columns.npy", columns, (version, 0), STRUCTURED_FIXTURE_DIR)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -165,6 +221,8 @@ def main() -> None:
     parser.add_argument("--structured-only", action="store_true", help="generate only structured metadata fixtures")
     parser.add_argument("--structured-streaming-only", action="store_true",
                         help="generate only structured streaming fixtures")
+    parser.add_argument("--structured-strings-only", action="store_true",
+                        help="generate only structured string fixtures")
     args = parser.parse_args()
     if np.__version__ != EXPECTED_NUMPY_VERSION:
         raise SystemExit(
@@ -195,9 +253,15 @@ def main() -> None:
         print(f"Generated structured streaming NPY fixtures with NumPy {np.__version__}")
         return
 
+    if args.structured_strings_only:
+        save_structured_string_fixtures()
+        print(f"Generated structured string fixtures with NumPy {np.__version__}")
+        return
+
     if args.structured_only:
         save_structured_fixtures()
         save_structured_streaming_fixtures()
+        save_structured_string_fixtures()
         print(f"Generated structured NPY fixtures with NumPy {np.__version__}")
         return
 
@@ -234,6 +298,7 @@ def main() -> None:
     save_string_fixtures()
     save_structured_fixtures()
     save_structured_streaming_fixtures()
+    save_structured_string_fixtures()
 
     print(f"Generated NPY fixtures with NumPy {np.__version__}")
 

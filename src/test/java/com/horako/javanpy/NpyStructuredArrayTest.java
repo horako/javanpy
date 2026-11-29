@@ -122,8 +122,8 @@ class NpyStructuredArrayTest {
     void columnOwnershipTransferDoesNotCloneAndScalarIntegerStorageIsUnchanged() throws Exception {
         byte[] owned = {(byte) 255};
         long[] strides = {1};
-        NpyArray column = NpyArray.fromOwnedNumericColumn(NpyVersion.V1_0, NpyDType.parse("|u1"),
-                List.of(1L), false, 1, strides, owned);
+        NpyArray column = NpyArray.fromOwnedColumn(NpyVersion.V1_0, NpyDType.parse("|u1"),
+                List.of(1L), false, 1, strides, owned, NpyReadOptions.DEFAULT);
         assertSame(owned, internal(column, "storage"));
         assertSame(strides, internal(column, "strides"));
         assertEquals(255, column.getLong(0));

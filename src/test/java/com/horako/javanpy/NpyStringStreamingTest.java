@@ -253,7 +253,7 @@ class NpyStringStreamingTest {
 
     @Test
     void allocationLimitsAreCheckedWithoutAllocatingStringStorage() throws IOException {
-        int limit = NpyValueDecoder.MAX_STRING_BYTES;
+        int limit = NpyStringDecoder.MAX_STRING_BYTES;
         assertEquals(16 * 1024 * 1024, limit);
         for (String descriptor : List.of("|S" + limit, "<U" + limit / 4)) {
             ProbeInput input = new ProbeInput(npy(descriptor, "(1,)", new byte[]{99}));
@@ -278,17 +278,17 @@ class NpyStringStreamingTest {
                 }
             }
         }
-        assertEquals(NpyValueDecoder.MAX_STRING_CHARS,
-                NpyValueDecoder.checkedStringLength(NpyValueDecoder.MAX_STRING_CHARS));
-        for (double size : new double[]{NpyValueDecoder.MAX_STRING_CHARS + 1d, Double.MAX_VALUE,
+        assertEquals(NpyStringDecoder.MAX_STRING_CHARS,
+                NpyStringDecoder.checkedStringLength(NpyStringDecoder.MAX_STRING_CHARS));
+        for (double size : new double[]{NpyStringDecoder.MAX_STRING_CHARS + 1d, Double.MAX_VALUE,
                 Double.POSITIVE_INFINITY, Double.NaN, -1}) {
-            assertThrows(IOException.class, () -> NpyValueDecoder.checkedStringLength(size));
+            assertThrows(IOException.class, () -> NpyStringDecoder.checkedStringLength(size));
         }
         ProbeInput input = new ProbeInput(npy("|S2", "(1,)", new byte[]{1, 2}));
         try (NpyReader reader = NpyReader.open(input)) {
             int position = input.position;
             IOException failure = assertThrows(IOException.class,
-                    () -> reader.readString(testCharset(NpyValueDecoder.MAX_STRING_CHARS)));
+                    () -> reader.readString(testCharset(NpyStringDecoder.MAX_STRING_CHARS)));
             assertEquals(position, input.position);
             assertFailed(reader, input, failure);
         }

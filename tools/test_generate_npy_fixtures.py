@@ -16,7 +16,7 @@ class StructuredFixtureGenerationTest(unittest.TestCase):
             path.name: path.read_bytes()
             for path in generator.STRUCTURED_FIXTURE_DIR.glob("*.npy")
         }
-        self.assertEqual(18, len(expected))
+        self.assertEqual(33, len(expected))
 
         for arguments in ([], ["--structured-only"]):
             with self.subTest(arguments=arguments):

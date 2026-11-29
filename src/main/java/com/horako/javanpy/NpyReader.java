@@ -96,8 +96,8 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Opens a rank-one numeric structured reader without consuming payload bytes.
-     * Current options affect only scalar strings and have no effect on numeric records.
+     * Opens a rank-one numeric/string structured reader without consuming payload
+     * bytes. Options control S field padding and have no effect on numeric or U fields.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
@@ -105,7 +105,7 @@ public final class NpyReader implements AutoCloseable {
     public static NpyStructuredReader openStructured(InputStream input, NpyReadOptions options) throws IOException {
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(options, "options");
-        return NpyStructuredReader.initialize(input, false);
+        return NpyStructuredReader.initialize(input, false, options);
     }
 
     /** Opens a rank-one structured reader that owns the path's stream. */
@@ -114,8 +114,8 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Opens a rank-one numeric structured reader, closing the owned stream if
-     * initialization fails. Current options have no effect on numeric records.
+     * Opens a rank-one numeric/string structured reader, closing the owned stream
+     * if initialization fails. Options control S field padding.
      *
      * @throws NullPointerException if path or options is null
      * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
@@ -125,22 +125,22 @@ public final class NpyReader implements AutoCloseable {
         Objects.requireNonNull(options, "options");
         InputStream input = Files.newInputStream(path);
         try {
-            return NpyStructuredReader.initialize(input, true);
+            return NpyStructuredReader.initialize(input, true, options);
         } catch (IOException | RuntimeException | Error failure) {
             closeAfterFailure(input, failure);
             throw failure;
         }
     }
 
-    /** Eagerly reads a rank-one structured array without closing the supplied stream. */
+    /** Eagerly reads a rank-one numeric/string structured array without closing the supplied stream. */
     public static NpyStructuredArray readStructured(InputStream input) throws IOException {
         return readStructured(input, NpyReadOptions.DEFAULT);
     }
 
     /**
-     * Eagerly reads numeric structured columns within one aggregate 256 MiB budget.
-     * The caller's stream remains open on success and failure. Options currently
-     * have no effect on numeric structured fields.
+     * Eagerly reads numeric/S/U structured columns within one aggregate 256 MiB budget.
+     * The caller's stream remains open on success and failure. Options control S
+     * padding and have no effect on numeric or U fields.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
@@ -157,8 +157,8 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Eagerly reads numeric structured columns, closing the owned stream on success
-     * or failure. Current options have no effect on numeric fields.
+     * Eagerly reads numeric/S/U structured columns, closing the owned stream on success
+     * or failure. Options control S padding and have no effect on numeric or U fields.
      *
      * @throws NullPointerException if path or options is null
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
