@@ -4,14 +4,15 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * An immutable eager rank-one numeric structured array in physical record order.
+ * An immutable eager rank-one numeric/string structured array in physical record order.
  * Field projections are existing immutable {@link NpyArray} instances, not copies.
  * Their scalar headers are derived metadata, not the original structured header.
  *
- * <p>Native-width column content, shared strides and primitive decoder workspace
- * must fit one aggregate 256 MiB budget. Parsed metadata, JVM object/array overhead
- * and caller-requested exports/snapshots are excluded. This does not guarantee
- * available heap; {@link OutOfMemoryError} is not caught.</p>
+ * <p>Native-width numeric columns, flat S bytes, conservative U reference/object/content
+ * estimates, shared strides and decoder workspace must fit one aggregate 256 MiB
+ * budget. Parsed metadata, unreserved JVM overhead and caller-requested
+ * exports/snapshots are excluded. This does not guarantee available heap;
+ * {@link OutOfMemoryError} is not caught.</p>
  */
 public final class NpyStructuredArray {
     private final NpyVersion version;
@@ -19,14 +20,16 @@ public final class NpyStructuredArray {
     private final long elementCount;
     private final long[] strides;
     private final NpyArray[] fields;
+    private final NpyReadOptions options;
 
     private NpyStructuredArray(NpyVersion version, NpyStructuredHeader header, long count,
-                               long[] strides, NpyArray[] fields) {
+                               long[] strides, NpyArray[] fields, NpyReadOptions options) {
         this.version = version;
         this.header = header;
         this.elementCount = count;
         this.strides = strides;
         this.fields = fields;
+        this.options = options;
     }
 
     static NpyStructuredArray read(NpyStructuredReader reader) throws IOException {
@@ -45,42 +48,90 @@ public final class NpyStructuredArray {
                     default -> throw new IllegalArgumentException("Unsupported integer field width");
                 };
                 case FLOAT -> type.itemWidthBytes() == Float.BYTES ? new float[length] : new double[length];
+                case BYTE_STRING -> new byte[Math.toIntExact(length * type.itemWidthBytes())];
+                case UNICODE -> new String[length];
                 default -> throw new IllegalArgumentException("Unsupported structured field dtype");
             };
         }
         for (int row = 0; row < length; row++) {
             long[] bits = reader.readRecordBits();
             for (int field = 0; field < columns.length; field++) {
-                store(columns[field], row, bits[field]);
+                NpyDType type = dtype.fields().get(field).dtype();
+                switch (type.kind()) {
+                    case BYTE_STRING -> reader.copyByteString(field, (byte[]) columns[field],
+                            (int) (row * type.itemWidthBytes()));
+                    case UNICODE -> ((String[]) columns[field])[row] = reader.unicodeValue(field);
+                    default -> store(columns[field], row, bits[field]);
+                }
             }
         }
         NpyArray[] fields = new NpyArray[columns.length];
         for (int field = 0; field < fields.length; field++) {
-            fields[field] = NpyArray.fromOwnedNumericColumn(reader.version(), dtype.fields().get(field).dtype(),
-                    reader.shape(), reader.fortranOrder(), length, strides, columns[field]);
+            fields[field] = NpyArray.fromOwnedColumn(reader.version(), dtype.fields().get(field).dtype(),
+                    reader.shape(), reader.fortranOrder(), length, strides, columns[field], reader.options());
         }
-        return new NpyStructuredArray(reader.version(), reader.header(), length, strides, fields);
+        return new NpyStructuredArray(reader.version(), reader.header(), length, strides, fields, reader.options());
     }
 
     static int checkedLength(NpyStructuredDType dtype, long count, int rank) throws IOException {
         if (rank != 1 || count < 0 || count > Integer.MAX_VALUE) {
             throw allocationLimit();
         }
-        long bytesPerRecord = 0;
-        try {
-            for (NpyStructuredField field : dtype.fields()) {
-                bytesPerRecord = Math.addExact(bytesPerRecord, field.dtype().itemWidthBytes());
-            }
-        } catch (ArithmeticException exception) {
-            throw new IOException("Structured field storage size exceeds the supported long range", exception);
-        }
         if (count != 0 && dtype.itemWidthBytes() > Long.MAX_VALUE / count) {
             throw new IOException("Structured NPY payload size exceeds the supported long range");
         }
-        long workspace = count == 0 ? 0 : (long) dtype.fields().size() * Long.BYTES + Long.BYTES;
-        long available = NpyArray.MAX_ALLOCATION_BYTES - (long) rank * Long.BYTES - workspace;
-        if (available < 0 || count > available / bytesPerRecord) {
-            throw allocationLimit();
+        try {
+            long fixed = Math.multiplyExact((long) rank, Long.BYTES);
+            long bytesPerRecord = 0;
+            long byteStaging = 0;
+            long unicodeWorkspace = 0;
+            boolean hasBytes = false;
+            boolean hasUnicode = false;
+            for (NpyStructuredField field : dtype.fields()) {
+                NpyDType type = field.dtype();
+                boolean bytes = type.kind() == NpyDType.Kind.BYTE_STRING;
+                boolean unicode = type.kind() == NpyDType.Kind.UNICODE;
+                if (bytes || unicode) {
+                    fixed = Math.addExact(fixed, NpyStringDecoder.EAGER_ARRAY_BYTES);
+                }
+                if (count == 0) {
+                    continue;
+                }
+                NpyStringDecoder.validateWidth(type, count);
+                long width = type.itemWidthBytes();
+                long storage = width;
+                if (bytes) {
+                    if (Math.multiplyExact(count, width) > Integer.MAX_VALUE) {
+                        throw allocationLimit();
+                    }
+                    byteStaging = Math.addExact(byteStaging, width);
+                    hasBytes = true;
+                } else if (unicode) {
+                    NpyStringDecoder.checkedStringLength(width / Integer.BYTES * 2);
+                    storage = Math.addExact(width, NpyStringDecoder.EAGER_UNICODE_VALUE_BYTES);
+                    unicodeWorkspace = Math.max(unicodeWorkspace, NpyStringDecoder.unicodeWorkspaceBytes(width));
+                    hasUnicode = true;
+                }
+                bytesPerRecord = Math.addExact(bytesPerRecord, storage);
+            }
+            if (count != 0) {
+                long references = Math.multiplyExact((long) dtype.fields().size(), Long.BYTES);
+                fixed = Math.addExact(fixed, Math.addExact(references, Long.BYTES));
+                if (hasBytes) {
+                    fixed = Math.addExact(fixed, Math.addExact(references, byteStaging));
+                }
+                if (hasUnicode) {
+                    fixed = Math.addExact(fixed, Math.addExact(references, unicodeWorkspace));
+                }
+            }
+            long total = Math.addExact(fixed, Math.multiplyExact(count, bytesPerRecord));
+            if (total > NpyArray.MAX_ALLOCATION_BYTES) {
+                throw allocationLimit();
+            }
+        } catch (ArithmeticException exception) {
+            throw new IOException("Eager structured allocation size exceeds the supported long range", exception);
+        } catch (IllegalArgumentException exception) {
+            throw new IOException("Unsupported structured string allocation: " + exception.getMessage(), exception);
         }
         return (int) count;
     }
@@ -145,9 +196,25 @@ public final class NpyStructuredArray {
     public NpyRecord getRecord(long... indices) {
         int element = NpyArray.offset(shape(), strides, indices);
         long[] bits = new long[fields.length];
+        byte[][] bytes = null;
+        String[] strings = null;
         for (int field = 0; field < fields.length; field++) {
-            bits[field] = fields[field].numericBits(element);
+            switch (fields[field].dtype().kind()) {
+                case BYTE_STRING -> {
+                    if (bytes == null) {
+                        bytes = new byte[fields.length][];
+                    }
+                    bytes[field] = fields[field].getBytes(element);
+                }
+                case UNICODE -> {
+                    if (strings == null) {
+                        strings = new String[fields.length];
+                    }
+                    strings[field] = fields[field].getString(element);
+                }
+                default -> bits[field] = fields[field].numericBits(element);
+            }
         }
-        return new NpyRecord(dtype(), bits);
+        return new NpyRecord(dtype(), bits, bytes, strings, options);
     }
 }

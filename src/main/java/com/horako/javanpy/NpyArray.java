@@ -2,7 +2,6 @@ package com.horako.javanpy;
 
 import java.io.IOException;
 import java.math.BigInteger;
-import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.util.Arrays;
@@ -51,11 +50,12 @@ public final class NpyArray {
         this.options = options;
     }
 
-    /** Takes exclusive ownership of a preflighted numeric column and immutable shared strides. */
-    static NpyArray fromOwnedNumericColumn(NpyVersion version, NpyDType dtype, List<Long> shape,
-                                          boolean fortranOrder, long count, long[] strides, Object storage) {
+    /** Takes exclusive ownership of a collectively preflighted column and immutable shared strides. */
+    static NpyArray fromOwnedColumn(NpyVersion version, NpyDType dtype, List<Long> shape,
+                                   boolean fortranOrder, long count, long[] strides, Object storage,
+                                   NpyReadOptions options) {
         NpyHeader derivedHeader = new NpyHeader(dtype.descriptor(), fortranOrder, shape);
-        return new NpyArray(version, derivedHeader, dtype, count, strides, storage, NpyReadOptions.DEFAULT);
+        return new NpyArray(version, derivedHeader, dtype, count, strides, storage, options);
     }
 
     static NpyArray read(NpyVersion version, NpyHeader header, NpyDType dtype,
@@ -134,19 +134,20 @@ public final class NpyArray {
         };
         if (dtype.kind() == NpyDType.Kind.BYTE_STRING || dtype.kind() == NpyDType.Kind.UNICODE) {
             // Reserve array/scratch overhead even for empty arrays, but no element workspace.
-            available -= 64;
+            available -= NpyStringDecoder.EAGER_ARRAY_BYTES;
             if (count != 0) {
                 long width = dtype.itemWidthBytes();
-                if (width > NpyValueDecoder.MAX_STRING_BYTES) {
-                    throw new IOException("String item width exceeds the supported "
-                            + NpyValueDecoder.MAX_STRING_BYTES + " byte limit: " + dtype.descriptor());
+                try {
+                    NpyStringDecoder.validateWidth(dtype, count);
+                } catch (IllegalArgumentException exception) {
+                    throw new IOException(exception.getMessage(), exception);
                 }
                 bytesPerElement = width;
                 if (dtype.kind() == NpyDType.Kind.UNICODE) {
-                    NpyValueDecoder.checkedStringLength(width / Integer.BYTES * 2);
-                    bytesPerElement += 8 + 96;
+                    NpyStringDecoder.checkedStringLength(width / Integer.BYTES * 2);
+                    bytesPerElement += NpyStringDecoder.EAGER_UNICODE_VALUE_BYTES;
                     // Bound builder growth/inflation, copying, and the chunk buffer.
-                    available -= 4 * width + 16 * 1024 + 256;
+                    available -= NpyStringDecoder.unicodeWorkspaceBytes(width);
                 }
             }
         }
@@ -238,11 +239,10 @@ public final class NpyArray {
         requireKind(NpyDType.Kind.BYTE_STRING);
         Objects.requireNonNull(charset, "charset");
         int element = offset(indices);
-        CharsetDecoder decoder = NpyValueDecoder.byteStringDecoder(charset, dtype.itemWidthBytes());
+        CharsetDecoder decoder = NpyStringDecoder.byteStringDecoder(charset, dtype.itemWidthBytes());
         int start = (int) (element * dtype.itemWidthBytes());
         int length = byteStringLength(start);
-        ByteBuffer bytes = ByteBuffer.wrap((byte[]) storage, start, length).slice().asReadOnlyBuffer();
-        return decoder.decode(bytes).toString();
+        return NpyStringDecoder.decodeBytes(decoder, (byte[]) storage, start, length);
     }
 
     /** Gets a validated {@code U} value with trailing zero code-point slots removed. */
@@ -310,14 +310,8 @@ public final class NpyArray {
     }
 
     private int byteStringLength(int start) {
-        int length = Math.toIntExact(dtype.itemWidthBytes());
-        if (!options.preserveStringPadding()) {
-            byte[] bytes = (byte[]) storage;
-            while (length > 0 && bytes[start + length - 1] == 0) {
-                length--;
-            }
-        }
-        return length;
+        return NpyStringDecoder.byteStringLength((byte[]) storage, start,
+                Math.toIntExact(dtype.itemWidthBytes()), options.preserveStringPadding());
     }
 
     private int offset(long[] indices) {

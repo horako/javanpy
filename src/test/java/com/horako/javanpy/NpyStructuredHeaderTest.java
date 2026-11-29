@@ -202,7 +202,7 @@ class NpyStructuredHeaderTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "|b1", "?", "|S1", "<U1", "|O", "|O8", "<c8", "<c16",
+            "|b1", "?", "|O", "|O8", "<c8", "<c16",
             "<M8", "<m8", "|V8", "T", "<f2", "<f16", "<i3", "<u16",
             "|i2", "|u8", "|f8", "", "<", "i-4", "i4x"
     })

@@ -6,7 +6,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Immutable numeric structured dtype metadata, including serialized padding.
+ * Immutable numeric/string structured dtype metadata, including serialized padding.
  * Instances are produced by {@link NpyFormat#readStructuredHeader(java.io.InputStream)}.
  * No native alignment is inferred from field offsets.
  */
@@ -20,10 +20,10 @@ public final class NpyStructuredDType {
         this.descriptor = Objects.requireNonNull(descriptor, "descriptor");
         this.fields = List.copyOf(fields);
         if (fields.isEmpty()) {
-            throw new IllegalArgumentException("Structured dtypes require at least one named numeric field");
+            throw new IllegalArgumentException("Structured dtypes require at least one named supported field");
         }
-        if (itemWidthBytes <= 0) {
-            throw new IllegalArgumentException("Structured record size must be positive");
+        if (itemWidthBytes < 0) {
+            throw new IllegalArgumentException("Structured record size must be nonnegative");
         }
         Map<String, Integer> byName = new HashMap<>();
         long end = 0;

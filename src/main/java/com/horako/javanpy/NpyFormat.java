@@ -87,13 +87,16 @@ public final class NpyFormat {
     }
 
     /**
-     * Reads a numeric structured NPY header, leaving the input at the payload.
+     * Reads a structured NPY header, leaving the input at the payload.
      * The caller's stream remains open, including on failure. No buffering,
      * seeking, payload reads, or payload-size validation is performed.
      *
-     * <p>Supports lists of named scalar numeric field tuples and unnamed
-     * {@code |Vn} padding entries. Nested structures, subarrays, titles and
-     * nonnumeric fields are rejected. Field names containing Python surrogate-valued
+     * <p>Supports lists of named scalar numeric, {@code S} and {@code U} field tuples
+     * and unnamed {@code |Vn} padding entries, including zero-width string fields
+     * and zero-byte records. Structured streaming and eager loading support these
+     * fields in rank-one arrays; metadata inspection accepts any rank.
+     * Nested structures, subarrays,
+     * titles and other field kinds are rejected. Field names containing Python surrogate-valued
      * Unicode code points are unsupported; ordinary supplementary characters are
      * accepted. Shape metadata may have any rank.</p>
      *

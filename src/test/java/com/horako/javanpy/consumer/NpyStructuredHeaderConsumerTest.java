@@ -15,6 +15,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NpyStructuredHeaderConsumerTest {
     @Test
+    void stringMetadataIsUsableOutsideLibraryPackage() throws IOException {
+        try (InputStream input = getClass().getResourceAsStream(
+                "/com/horako/javanpy/npy-structured/v3_string_mixed.npy")) {
+            assertNotNull(input);
+            NpyStructuredHeader header = NpyFormat.readStructuredHeader(input);
+            NpyStructuredField city = header.dtype().field("city");
+            assertEquals(NpyDType.Kind.UNICODE, city.dtype().kind());
+            assertEquals(80, city.dtype().itemWidthBytes());
+            assertEquals(0, city.offsetBytes());
+            assertEquals(NpyDType.Kind.BYTE_STRING, header.dtype().field("country").dtype().kind());
+            assertEquals(0, new NpyStructuredField("zero", NpyDType.parse("|S0"), 98).dtype().itemWidthBytes());
+        }
+    }
+
+    @Test
     void structuredMetadataIsUsableOutsideLibraryPackage() throws IOException {
         try (InputStream input = getClass().getResourceAsStream(
                 "/com/horako/javanpy/npy-structured/v1_calibration.npy")) {

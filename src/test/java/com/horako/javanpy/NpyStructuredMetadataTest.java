@@ -49,10 +49,39 @@ class NpyStructuredMetadataTest {
                 () -> new NpyStructuredField("x", INT32, Long.MAX_VALUE - 3));
         assertEquals(Long.MAX_VALUE - 4,
                 new NpyStructuredField("x", INT32, Long.MAX_VALUE - 4).offsetBytes());
-        for (String descriptor : List.of("|b1", "|S1", "<U1")) {
+        for (String descriptor : List.of("|b1", "?")) {
             assertThrows(IllegalArgumentException.class,
                     () -> new NpyStructuredField("x", NpyDType.parse(descriptor), 0));
         }
+    }
+
+    @Test
+    void acceptsStringFieldsAndZeroByteRecordsWithCheckedRanges() {
+        for (String descriptor : List.of("|S0", "|U0", "<U0", ">U0", "|S2", "<U20", ">U20")) {
+            NpyDType scalar = NpyDType.parse(descriptor);
+            long offset = Long.MAX_VALUE - scalar.itemWidthBytes();
+            NpyStructuredField field = new NpyStructuredField("string", scalar, offset);
+            assertSame(scalar, field.dtype());
+            assertEquals(offset, field.offsetBytes());
+            if (scalar.itemWidthBytes() > 0) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> new NpyStructuredField("string", scalar, offset + 1));
+            }
+        }
+        List<NpyStructuredField> fields = List.of(
+                new NpyStructuredField("bytes", NpyDType.parse("|S0"), 0),
+                new NpyStructuredField("unicode", NpyDType.parse("|U0"), 0));
+        NpyStructuredDType dtype = new NpyStructuredDType("[('bytes','|S0'),('unicode','|U0')]", fields, 0);
+        assertEquals(0, dtype.itemWidthBytes());
+        assertEquals(fields, dtype.fields());
+        assertThrows(IllegalArgumentException.class,
+                () -> new NpyStructuredDType("descriptor",
+                        List.of(new NpyStructuredField("x", NpyDType.parse("|S1"), 0)), 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> new NpyStructuredDType("descriptor",
+                        List.of(new NpyStructuredField("x", NpyDType.parse("|S0"), 1)), 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> new NpyStructuredDType("descriptor", List.of(fields.getFirst(), fields.getFirst()), 0));
     }
 
     @Test
