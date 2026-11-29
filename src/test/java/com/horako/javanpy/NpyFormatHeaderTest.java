@@ -95,6 +95,25 @@ class NpyFormatHeaderTest {
     }
 
     @Test
+    void scalarHeadersRetainExistingSurrogateEscapeBehavior() throws IOException {
+        for (NpyVersion version : NpyVersion.values()) {
+            for (String spelling : List.of("\\ud800", "\\udfff", "\\U0000D800", "\\U0000DFFF")) {
+                int expected = spelling.toLowerCase(java.util.Locale.ROOT).endsWith("d800") ? 0xd800 : 0xdfff;
+                NpyHeader header = NpyFormat.readHeader(input(version,
+                        "{'descr': '" + spelling + "', 'fortran_order': False, 'shape': (), }"));
+                assertEquals(1, header.descr().length());
+                assertEquals(expected, header.descr().charAt(0));
+            }
+            NpyHeader twoPythonSurrogates = NpyFormat.readHeader(input(version,
+                    "{'descr': '\\ud83d\\ude00', 'fortran_order': False, 'shape': (), }"));
+            NpyHeader supplementaryCodePoint = NpyFormat.readHeader(input(version,
+                    "{'descr': '\\U0001f600', 'fortran_order': False, 'shape': (), }"));
+            assertEquals(new String(Character.toChars(0x1f600)), supplementaryCodePoint.descr());
+            assertEquals(supplementaryCodePoint.descr(), twoPythonSurrogates.descr());
+        }
+    }
+
+    @Test
     void rejectsMalformedStringEscapesWithExplanation() {
         IOException exception = assertThrows(IOException.class,
                 () -> NpyFormat.readHeader(input(NpyVersion.V1_0,

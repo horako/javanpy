@@ -9,6 +9,8 @@ Provide a Java 21 API for reading NumPy `.npy` arrays from non-seekable streams 
 - Numeric, boolean, and fixed-width string dtypes.
 - Explicit resource ownership and bounded streaming memory.
 - Compatibility with the existing `NpyFormat`, `NpyHeader`, and `NpyVersion` APIs.
+- Structured numeric dtype inspection at any rank, rank-one record streaming,
+  and eager native-width field columns with immutable snapshots and serialized padding.
 
 Python pickle deserialization is out of scope.
 
@@ -88,7 +90,7 @@ and `fortranOrder()` (`boolean`). Typed accessors accept `long... indices`:
 | Boolean | `getBoolean` | `toBooleanArray()` |
 
 Exports are independent primitive arrays in **physical file order**, not logical
-C order. No backing array or stride array escapes. Integers use `long[]`,
+C order. No backing array or stride array escapes. Scalar eager integers use `long[]`,
 including raw bits for uint64; float32 uses `float[]`, float64 `double[]`, and
 booleans `boolean[]`. There is no numeric boxing during loading, including
 uint64: an internal decoder raw-bit method is shared with the existing
@@ -101,8 +103,8 @@ rank throws `IllegalArgumentException`, and coordinates outside an axis throw
 `IndexOutOfBoundsException`. Scalars require zero indices. Empty arrays have no
 valid coordinates. These errors cannot mutate the array.
 
-Preflight checks precede backing/stride allocation and payload reads. An internal
-256 MiB budget counts primitive backing content plus `rank * 8` stride bytes:
+Scalar eager preflight checks precede backing/stride allocation and payload reads.
+An internal 256 MiB budget counts primitive backing content plus `rank * 8` stride bytes:
 eight bytes per integer (even int8), four per float32, eight per float64, one
 per boolean. Existing parsed metadata, JVM object/array overhead and
 caller-requested exports are excluded. Checked counts must also fit a Java
@@ -116,7 +118,7 @@ coordinate times its stride. Checked shape products and the eager allocation
 limit ensure all valid offsets fit. Empty arrays use unused zero strides,
 avoiding overflow for huge dimensions alongside a zero dimension.
 
-Eager reads use `NpyValueDecoder` without a second binary decoder. Neither
+Scalar eager reads use `NpyValueDecoder` without a second binary decoder. Neither
 eager overload introduces buffering or reads past the payload. Caller streams
 are never closed; owned path streams close on success or failure, with close
 failures suppressed behind primary failures only when they are different
@@ -242,7 +244,301 @@ The current `NpyHeader` record exposes `descr()`, `fortranOrder()`, and `shape()
 
 The new reader and eager array should expose `NpyVersion` separately. Internally, header parsing can be factored so the version is read once and the remaining header is parsed through shared code. Existing public signatures and behavior of `NpyFormat.readVersion`, `NpyFormat.readHeader`, `NpyHeader`, and `NpyVersion` remain unchanged.
 
-Structured dtype descriptors are currently rejected by the header parser and remain unsupported in the initial array reader.
+Structured dtype descriptors remain rejected by `NpyFormat.readHeader` and the
+scalar reader. The additive structured metadata API below does not change those
+contracts.
+
+## Structured arrays: Issue #19
+
+### Stage 1: metadata and safe header parsing (implemented)
+
+The public entry point is:
+
+```java
+public static NpyStructuredHeader readStructuredHeader(InputStream input)
+        throws IOException;
+```
+
+It reads the version prefix and complete bounded header, leaves the input exactly
+at the payload, and never closes the stream. It shares header-byte reading,
+encodings, quoted-string escape parsing, dictionary validation, shape parsing and
+Fortran-order parsing with the scalar header API. Single-byte exact reads preserve
+the identity of original `IOException`s, including transient failures on streams
+that override only `read()`. There is no buffering, seeking, mark/reset or payload
+read. Truncated headers raise `EOFException`; malformed/unsupported headers raise
+explanatory `IOException`s. The 1 MiB header cap and existing ASCII v1/v2 and
+UTF-8 v3 behavior remain unchanged.
+
+New metadata types are immutable, with package-private header/dtype construction:
+
+| Type | Public accessors |
+| --- | --- |
+| `NpyStructuredHeader` | `descr()`, `dtype()`, `fortranOrder()`, `shape()` |
+| `NpyStructuredDType` | `descriptor()`, `fields()`, `field(String)`, `itemWidthBytes()` |
+| `NpyStructuredField` | Public record `(String name, NpyDType dtype, long offsetBytes)` |
+
+`fields()` is an immutable list of actual named fields in declaration order.
+The lookup uses exact decoded names, without trimming, case folding or Unicode
+normalization. A missing field raises `IllegalArgumentException`; a null name
+raises `NullPointerException`. Public field construction rejects empty names,
+nonnumeric types and negative/overflowing byte ranges. Layout construction also
+rejects duplicates, overlaps, out-of-order fields and fields beyond record size.
+
+Structured field-name parsing explicitly rejects Python surrogate-valued Unicode
+code points U+D800 through U+DFFF with an explanatory `IOException`, before
+appending them to Java UTF-16 storage. Otherwise two Python surrogate-valued code
+points could become indistinguishable from one supplementary character in the
+public Java `String` representation. Ordinary supplementary characters remain
+supported, both literal and escaped, without normalization. Validation applies
+only to structured field names; existing scalar-header string behavior is
+unchanged.
+
+`descr()` and `descriptor()` preserve the original expression from its opening
+`[` through its closing `]`, including escapes, internal whitespace and padding
+entries. Each field reuses an existing scalar `NpyDType`, preserving the decoded
+scalar descriptor spelling and declared byte order. No structured/void kind is
+added to `NpyDType`, and `NpyHeader` keeps its existing components and scalar
+descriptor semantics.
+
+The purpose-built grammar accepts a list of two-item field tuples:
+
+```text
+[('xp', '<f8'), ('fp', '<f8')]
+[('tag', '|u1'), ('', '|V7'), ('value', '>f8'), ('', '|V8')]
+```
+
+Trailing commas are accepted in lists and field tuples. Named fields support
+only `i1/i2/i4/i8`, `u1/u2/u4/u8` and `f4/f8`, under the existing scalar byte-order
+rules. Unnamed entries must be `|Vn` padding, with nonnegative ASCII-digit widths;
+zero widths and leading zeroes are allowed. Padding is not exposed as a field.
+Cumulative offsets and total record size are checked `long` values. At least one
+named numeric field is required.
+
+NumPy serializes supported offsets-dictionary and `align=True` layouts as
+descriptor lists with unnamed void padding, including trailing padding. We
+preserve that layout without inferring an alignment flag or native ABI rules.
+The standard descriptor list cannot express overlapping or out-of-order fields;
+nonstandard explicit-offset dictionaries are rejected, and the internal layout
+validator independently rejects those layouts.
+
+Nested structures, subarrays (including a third field-tuple item), titles/aliases,
+arbitrary dtype-constructor tuples/dictionaries, named void fields, booleans,
+strings/Unicode, objects/pickle, complex and datetime/timedelta fields are
+explicitly unsupported. Parsing does not evaluate Python or recursively interpret
+arbitrary literals. Existing scalar header grammar and dtype validation placement
+are unchanged: scalar headers still accept descriptor strings independently of
+whether a scalar value reader supports them.
+
+Metadata may describe any rank, scalar shapes, empty arrays or shape products
+larger than `long`. As with the scalar header API, element count, payload-size
+products and eager allocation limits are not validated by metadata inspection.
+Record layout arithmetic is always validated, even for empty arrays. There is no
+stateful reader in Stage 1 and no structured payload is decoded.
+
+Tests use checked-in fixtures generated by NumPy 2.3.3 and Java-built malformed
+inputs. Fixtures include the synthetic `(2001,)` calibration layout, mixed numeric
+widths/orders, `align=True`, offsets-dictionary padding, escaped/v3 Unicode names,
+empty arrays and NPY v1/v2/v3 headers. Java tests cover exact boundaries, transient
+I/O identity, header caps, truncation, invalid layouts and external-package usage.
+Maven never invokes Python or NumPy.
+
+### Stage 2: shared numeric decoding primitives (implemented)
+
+Package-private `NpyNumericDecoder` provides stateless exact reads, byte-order
+resolution, endian-aware bit assembly, signed interpretation, unsigned widening,
+float bit conversion and exact uint64-to-`BigInteger` conversion. Width and byte
+order are supplied per operation, so a future structured decoder can reuse the
+same scratch array for fields with different scalar dtypes and byte orders.
+Widths below eight bytes produce zero-extended assembled bits; eight-byte values
+retain their raw bit pattern. Unsigned widening to `long` supports only widths
+one, two and four; uint64 uses raw bits or the exact `BigInteger` conversion.
+
+The helpers never own or close streams, allocate scratch buffers, count elements
+or retain failure state. Exact reads use single-byte input operations, consume
+only the requested destination range, and propagate the original `IOException`
+without retrying or wrapping. Truncation diagnostics retain the whole element
+width and prior byte offset, including when reading string elements in chunks.
+
+`NpyValueDecoder` immediately uses these operations for its numeric and boolean
+reads and shares exact reads and bit assembly with its existing string path.
+Scalar dtype compatibility checks, remaining-element counts, string validation,
+and permanent failure recording remain in `NpyValueDecoder`. `NpyArray` reuses
+the uint64 conversion for exact indexed access. No public API, scalar storage,
+allocation policy, stream ownership or reader lifecycle changes.
+
+Focused Java tests compare bit assembly with `ByteBuffer`, exercise mixed field
+widths/orders on one stream, numeric boundaries and floating-point raw bits, and
+check exact read ranges, truncation and transient I/O identity. Streams overriding
+only `read()` verify that failures cannot be suppressed by inherited bulk reads;
+decoder integration tests verify permanent failure without further stream reads.
+
+### Stage 3: structured streaming and record snapshots (implemented)
+
+The additive public factories are:
+
+```java
+public static NpyStructuredReader openStructured(InputStream input) throws IOException;
+public static NpyStructuredReader openStructured(InputStream input, NpyReadOptions options) throws IOException;
+public static NpyStructuredReader openStructured(Path path) throws IOException;
+public static NpyStructuredReader openStructured(Path path, NpyReadOptions options) throws IOException;
+```
+
+They are declared on `NpyReader`; existing scalar factories remain unchanged.
+Options are validated but currently have no effect on numeric structured fields.
+Initialization parses the version once and shares the structured header parser,
+then requires rank one and checks `count * recordWidth` for `long` overflow,
+before payload consumption. Empty rank-one arrays are supported, including
+layouts with very wide padding. Metadata-only parsing still accepts arbitrary
+ranks without validating payload size.
+
+`NpyStructuredReader` exposes `version()`, `header()`, `dtype()`, immutable
+`shape()`, `rank()`, `elementCount()`, `fortranOrder()`, `hasNext()`,
+`readRecord()` and `close()`. The declared count remains available after reading;
+the private remaining count advances only after a complete successful record.
+Rank-one physical order is the same under either declared storage order.
+
+On its first record read, the reader allocates an eight-byte scratch array and
+one reusable `long[]` with one raw numeric bit slot per field. Empty arrays
+allocate no record workspace. For each record it consumes padding to each
+field offset, reads that field exactly, and assembles its bits through
+`NpyNumericDecoder` using the field's own width and byte order. Trailing padding
+is consumed before publishing a record. Padding reads use the same scratch array,
+not seeking, skipping or record-width allocations, and accept arbitrary byte
+values. Truncation diagnostics report the complete record width and byte offset.
+No independent stateful scalar decoder is created for a field.
+
+`NpyRecord` clones completed slots once into private backing storage. No mutable
+backing is exposed or shared with the reader, and no partial record escapes on
+failure. Retained snapshots remain valid after subsequent reads, failure and
+close. Each snapshot shares immutable dtype metadata; a package-private field
+index lookup reuses the dtype's exact name map instead of allocating a name map
+per snapshot. Integer interpretation, unsigned widening, float conversions and
+exact uint64 access reuse `NpyNumericDecoder` without stream I/O.
+
+Record getters are `dtype()`, `getLong(String)`, `getUnsignedLong(String)`,
+`getUnsignedLongBits(String)`, `getFloat(String)` and `getDouble(String)`.
+Compatibility matches scalar typed reads exactly: `getLong` accepts signed
+integers and unsigned widths below eight, the uint64 getters require u8, and
+float/double getters require f4/f8 respectively. Unknown or incompatible fields
+raise `IllegalArgumentException`; null names raise `NullPointerException`.
+There is no name normalization or implicit floating-point conversion.
+
+The structured reader owns its count, lifecycle and original `IOException`
+failure independently of `NpyValueDecoder`. A failure permanently invalidates it,
+with no retry or further reads. Failed/closed state precedes exhaustion;
+compatible reads after exhaustion raise `NoSuchElementException`. Metadata stays
+available. Caller streams never close, path streams close on initialization
+failure or explicit close, and early close never drains. Construction cleanup
+uses the existing identity-safe suppression helper. Explicit close propagates
+distinct failures; if the same exception instance was already propagated by
+`readRecord()`, it is not rethrown from close, preventing try-with-resources
+self-suppression. Close remains idempotent even when it fails.
+
+Memory is proportional to field count, not record width or total record count:
+eight bytes of primitive scratch, eight bytes per field of reusable staging,
+and eight bytes per field for each retained snapshot, excluding object overhead.
+No eager columns or new allocation budget are introduced.
+
+Streaming tests use all 2,001 synthetic calibration records in NPY v1/v2/v3,
+NumPy-generated signed/unsigned and floating-point bit patterns under uniform and
+mixed byte orders, and nonzero aligned/explicit padding. Java-built streams
+exercise every byte of a padded record for truncation and transient I/O failure,
+snapshot independence, invalid ranks, payload overflow, very wide padding,
+concatenation, ownership, cleanup identity and external-package consumption.
+Separate scalar Unicode regressions cover truncation and transient failure at
+byte 8193 of an 8200-byte `<U2050` element.
+
+### Stage 4: eager structured arrays and field projections (implemented)
+
+`NpyReader.readStructured` has the same four `Path`/`InputStream`, with/without
+`NpyReadOptions` overloads as structured opening and returns `NpyStructuredArray`.
+It accepts rank-one numeric structures, including empty arrays. All existing
+scalar eager factories, integer storage and allocation accounting are unchanged.
+
+The immutable parent exposes `version()`, the original structured `header()`,
+`dtype()`, immutable `shape()`, `rank()`, `elementCount()`, `fortranOrder()`,
+`field(String)` and `getRecord(long...)`. A field lookup uses the dtype's exact
+name index and returns the same previously constructed immutable `NpyArray`
+without copying or lazy mutation. Null and unknown names raise
+`NullPointerException` and `IllegalArgumentException`, respectively.
+
+Each column's `NpyHeader` is explicitly **derived scalar metadata**, not the
+original structured header: descriptor/dtype come from the selected scalar
+field, and version, shape and storage-order flag match the parent. There is one
+shared immutable stride array for the parent and all projections. Coordinate
+validation reuses `NpyArray`'s null, rank and axis-bounds checks. `getRecord` reads
+raw bits from columns and creates an independent immutable snapshot only when
+requested; it performs no stream I/O.
+
+The Stage 3 record loop is shared through package-private `readRecordBits()`.
+It returns completed reusable raw-bit workspace, valid until the next read.
+Streaming copies it into an immutable snapshot; eager loading scatters it
+directly into final primitive columns. Neither numeric decoding nor padding
+handling is duplicated, and eager loading never allocates an `NpyRecord` per
+element. The reader still owns counting and permanent failure state, with no
+workspace allocated before the first actual record read.
+
+Native column representations are:
+
+| Field dtype | Private backing |
+| --- | --- |
+| i1/u1 | `byte[]` |
+| i2/u2 | `short[]` |
+| i4/u4 | `int[]` |
+| i8/u8 | `long[]` |
+| f4 | `float[]` |
+| f8 | `double[]` |
+
+`NpyArray.fromOwnedNumericColumn` takes exclusive ownership of validated completed
+columns and immutable shared strides, with no cloning. No mutable aliases leave
+the loading code. Native integer access widens raw bits with the shared signed
+or unsigned operations; existing scalar `long[]` reads and exports retain their
+original direct-access/clone path. Raw/exact uint64 behavior is unchanged.
+Exports always allocate defensive copies, widening small native integer columns
+into the existing public `long[]` export representation.
+
+Eager preflight validates rank, count, serialized payload arithmetic, Java array
+capacity and one aggregate budget before allocating columns or consuming payload.
+The fixed 256 MiB limit counts:
+
+```text
+count * sum(native field widths) + 8 * rank
++ (count == 0 ? 0 : 8 * fieldCount + 8)
+```
+
+The last term reserves reusable primitive record slots and byte scratch.
+Empty arrays allocate neither. Strides are counted once. Padding contributes
+to checked serialized payload length, not column content. Parsed/derived metadata,
+JVM object/array overhead and requested exports/snapshots remain excluded.
+Limits cannot guarantee available heap; `OutOfMemoryError` is not recovered from.
+No independent per-column budget checks replace the aggregate check.
+
+`readStructured(InputStream, ...)` closes only its non-owning reader, never the
+input. The path overload reuses existing explicit identity-safe cleanup: close
+on every eager exit, preserve the original failure, suppress only distinct close
+failures, and never self-suppress. Reads stop at the declared payload boundary
+or the first failure; no partial array is published, drained or returned.
+
+Tests reuse the NumPy-generated calibration, mixed-width/endian, floating-point
+bit-pattern and nonzero-padding fixtures. Reflection-based internal tests check
+the actual native backing types, ownership transfer, shared strides and absent
+empty workspace without exposing production storage accessors. Budget boundary
+tests call preflight without allocating maximum-sized arrays. Additional tests
+cover per-byte truncation/transient failure, cleanup identity, concatenation,
+defensive exports, metadata provenance, coordinates and external-package usage.
+
+### Structured implementation stages
+
+1. Stage 1 (implemented): structured metadata and safe header parsing.
+2. Stage 2 (implemented): shared numeric decoding primitives, preserving scalar behavior.
+3. Stage 3 (implemented): `NpyStructuredReader`, explicit `NpyReader.openStructured` factories
+   and immutable `NpyRecord` snapshots.
+4. Stage 4 (implemented): `NpyStructuredArray`, explicit `NpyReader.readStructured` factories,
+   native-width eager columns and immutable `NpyArray` field projections.
+
+All four stages are implemented and require review before release. Structured
+value APIs accept rank one only; metadata inspection is not rank-restricted.
+Structured strings, booleans, nested structures and subarrays remain unsupported.
 
 ## Dtype compatibility
 
@@ -258,7 +554,8 @@ Structured dtype descriptors are currently rejected by the header parser and rem
 | Fixed-width Unicode (`U`) | `String` | Decode endian-aware UCS-4 into Java strings. |
 | `T` / `StringDType` | Unsupported initially | Do not infer a wire format or deserialize pickle. |
 | Object (`O`) | Unsupported | Never deserialize Python pickle. |
-| Structured and other dtypes | Unsupported initially | Fail explicitly. |
+| Structured dtypes | `NpyRecord` snapshots / `NpyStructuredArray` | Metadata accepts any rank; structured streaming/eager value APIs accept rank-one numeric records. |
+| Other dtypes | Unsupported initially | Fail explicitly. |
 
 Preserve the original dtype descriptor, including byte-order information. Multi-byte numeric and Unicode values are decoded using their declared byte order. Validate dtype widths and byte-order markers before consuming payload.
 
@@ -284,8 +581,9 @@ For `U`, expose Java `String` values. Decode four-byte slots explicitly as endia
 Remaining elements are tracked independently of payload bytes, so a nonempty
 shape can contain multiple zero-width values.
 
-All binary string decoding and streaming failure accounting belongs to
-`NpyValueDecoder`; `NpyReader` only checks its lifecycle and delegates. Read
+String decoding policy and streaming failure accounting belong to
+`NpyValueDecoder`, which reuses `NpyNumericDecoder` for exact reads and bit
+assembly; `NpyReader` only checks its lifecycle and delegates. Read
 options are immutable for the decoder/array lifetime. Streaming string storage
 is allocated lazily during reads; eager backing is preflighted and allocated once.
 Streaming `S` reads use an element-sized byte array; eager `S` loading writes

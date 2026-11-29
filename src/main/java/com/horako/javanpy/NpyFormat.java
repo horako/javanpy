@@ -82,6 +82,39 @@ public final class NpyFormat {
     }
 
     static NpyHeader readHeader(InputStream input, NpyVersion version) throws IOException {
+        ParsedHeader header = new HeaderParser(readHeaderText(input, version)).parse(false);
+        return new NpyHeader(header.descr(), header.fortranOrder(), header.shape());
+    }
+
+    /**
+     * Reads a numeric structured NPY header, leaving the input at the payload.
+     * The caller's stream remains open, including on failure. No buffering,
+     * seeking, payload reads, or payload-size validation is performed.
+     *
+     * <p>Supports lists of named scalar numeric field tuples and unnamed
+     * {@code |Vn} padding entries. Nested structures, subarrays, titles and
+     * nonnumeric fields are rejected. Field names containing Python surrogate-valued
+     * Unicode code points are unsupported; ordinary supplementary characters are
+     * accepted. Shape metadata may have any rank.</p>
+     *
+     * @param input the stream positioned at the beginning of an NPY file
+     * @return immutable structured metadata, preserving the descriptor expression
+     * @throws NullPointerException if input is null
+     * @throws EOFException if the prefix, length, or header is truncated
+     * @throws IOException if the file, descriptor, or layout is invalid or unsupported
+     */
+    public static NpyStructuredHeader readStructuredHeader(InputStream input) throws IOException {
+        Objects.requireNonNull(input, "input");
+        NpyVersion version = readVersion(input);
+        return readStructuredHeader(input, version);
+    }
+
+    static NpyStructuredHeader readStructuredHeader(InputStream input, NpyVersion version) throws IOException {
+        ParsedHeader header = new HeaderParser(readHeaderText(input, version)).parse(true);
+        return new NpyStructuredHeader(header.structuredDType(), header.fortranOrder(), header.shape());
+    }
+
+    private static String readHeaderText(InputStream input, NpyVersion version) throws IOException {
         int lengthFieldSize = version == NpyVersion.V1_0 ? 2 : 4;
         byte[] lengthBytes = new byte[lengthFieldSize];
         if (readExact(input, lengthBytes) != lengthBytes.length) {
@@ -105,7 +138,7 @@ public final class NpyFormat {
         if (!header.endsWith("\n")) {
             throw new IOException("NPY header must end with a newline");
         }
-        return new HeaderParser(header).parse();
+        return header;
     }
 
     private static int readExact(InputStream input, byte[] bytes) throws IOException {
@@ -143,6 +176,10 @@ public final class NpyFormat {
         return new EOFException("Truncated NPY header: expected an 8-byte magic and version prefix");
     }
 
+    private record ParsedHeader(String descr, NpyStructuredDType structuredDType,
+                                boolean fortranOrder, List<Long> shape) {
+    }
+
     private static final class HeaderParser {
         private final String text;
         private final Set<String> fields = new HashSet<>();
@@ -152,11 +189,12 @@ public final class NpyFormat {
             this.text = text;
         }
 
-        private NpyHeader parse() throws IOException {
+        private ParsedHeader parse(boolean structured) throws IOException {
             expect('{');
             skipWhitespace();
 
             String descr = null;
+            NpyStructuredDType structuredDType = null;
             Boolean fortranOrder = null;
             List<Long> shape = null;
             if (!consume('}')) {
@@ -168,7 +206,14 @@ public final class NpyFormat {
                     expect(':');
 
                     switch (field) {
-                        case "descr" -> descr = parseDescr();
+                        case "descr" -> {
+                            if (structured) {
+                                structuredDType = parseStructuredDescr();
+                                descr = structuredDType.descriptor();
+                            } else {
+                                descr = parseDescr();
+                            }
+                        }
                         case "fortran_order" -> fortranOrder = parseFortranOrder();
                         case "shape" -> shape = parseShape();
                         default -> throw error("Unsupported NPY header field: " + field);
@@ -200,7 +245,7 @@ public final class NpyFormat {
                 throw error("Missing required NPY header field: shape");
             }
 
-            return new NpyHeader(descr, fortranOrder, shape);
+            return new ParsedHeader(descr, structuredDType, fortranOrder, shape);
         }
 
         private String parseDescr() throws IOException {
@@ -209,6 +254,89 @@ public final class NpyFormat {
                 throw error("Structured dtype descriptors are not supported");
             }
             return parseString();
+        }
+
+        private NpyStructuredDType parseStructuredDescr() throws IOException {
+            skipWhitespace();
+            int start = position;
+            if (!consume('[')) {
+                throw error("Structured dtype descriptor must be a list of field tuples; "
+                        + "scalar, dictionary and tuple dtype forms are not supported");
+            }
+            List<NpyStructuredField> recordFields = new ArrayList<>();
+            long offset = 0;
+            skipWhitespace();
+            if (!consume(']')) {
+                while (true) {
+                    expect('(');
+                    skipWhitespace();
+                    if (peek() == '(') {
+                        throw error("Structured field titles and aliases are not supported");
+                    }
+                    String name = parseString(true);
+                    expect(',');
+                    skipWhitespace();
+                    if (peek() == '[' || peek() == '(' || peek() == '{') {
+                        throw error("Nested structures, subarrays and dictionary field descriptors are not supported");
+                    }
+                    String scalar = parseString();
+                    skipWhitespace();
+                    if (consume(',')) {
+                        skipWhitespace();
+                        if (peek() != ')') {
+                            throw error("Structured subarrays and field tuples with more than two items are not supported");
+                        }
+                    }
+                    expect(')');
+                    try {
+                        long width;
+                        if (name.isEmpty()) {
+                            width = parsePaddingWidth(scalar);
+                        } else {
+                            NpyDType dtype = NpyDType.parse(scalar);
+                            NpyStructuredField field = new NpyStructuredField(name, dtype, offset);
+                            recordFields.add(field);
+                            width = dtype.itemWidthBytes();
+                        }
+                        offset = Math.addExact(offset, width);
+                    } catch (IllegalArgumentException | ArithmeticException exception) {
+                        throw error("Invalid or unsupported structured field: " + exception.getMessage(), exception);
+                    }
+                    skipWhitespace();
+                    if (consume(']')) {
+                        break;
+                    }
+                    expect(',');
+                    skipWhitespace();
+                    if (consume(']')) {
+                        break;
+                    }
+                }
+            }
+            try {
+                return new NpyStructuredDType(text.substring(start, position), recordFields, offset);
+            } catch (IllegalArgumentException exception) {
+                throw error(exception.getMessage(), exception);
+            }
+        }
+
+        private long parsePaddingWidth(String descriptor) throws IOException {
+            if (!descriptor.startsWith("|V") || descriptor.length() == 2) {
+                throw error("Unnamed fields must be padding with a |Vn descriptor");
+            }
+            long width = 0;
+            for (int i = 2; i < descriptor.length(); i++) {
+                char digit = descriptor.charAt(i);
+                if (!isDigit(digit)) {
+                    throw error("Padding width must contain only ASCII digits");
+                }
+                int value = digit - '0';
+                if (width > (Long.MAX_VALUE - value) / 10) {
+                    throw error("Padding width exceeds the supported long range");
+                }
+                width = width * 10 + value;
+            }
+            return width;
         }
 
         private boolean parseFortranOrder() throws IOException {
@@ -271,6 +399,10 @@ public final class NpyFormat {
         }
 
         private String parseString() throws IOException {
+            return parseString(false);
+        }
+
+        private String parseString(boolean structuredName) throws IOException {
             skipWhitespace();
             if (position >= text.length()
                     || (text.charAt(position) != '\'' && text.charAt(position) != '"')) {
@@ -299,15 +431,16 @@ public final class NpyFormat {
                         case 't' -> value.append('\t');
                         case 'v' -> value.append('\u000b');
                         case 'x' -> value.append((char) parseHexEscape(2, "hexadecimal"));
-                        case 'u' -> value.append((char) parseHexEscape(4, "Unicode"));
+                        case 'u' -> appendUnicodeCodePoint(value,
+                                (int) parseHexEscape(4, "Unicode"), structuredName);
                         case 'U' -> {
                             long codePoint = parseHexEscape(8, "Unicode");
                             if (codePoint > Character.MAX_CODE_POINT) {
                                 throw error("Malformed Unicode escape: code point is out of range");
                             }
-                            value.appendCodePoint((int) codePoint);
+                            appendUnicodeCodePoint(value, (int) codePoint, structuredName);
                         }
-                        case 'N' -> value.appendCodePoint(parseNamedUnicodeEscape());
+                        case 'N' -> appendUnicodeCodePoint(value, parseNamedUnicodeEscape(), structuredName);
                         case '0', '1', '2', '3', '4', '5', '6', '7' ->
                                 value.append((char) parseOctalEscape(escaped));
                         case '\n' -> {
@@ -327,6 +460,16 @@ public final class NpyFormat {
                 }
             }
             throw error("Unterminated quoted string");
+        }
+
+        private void appendUnicodeCodePoint(StringBuilder value, int codePoint,
+                                            boolean structuredName) throws IOException {
+            if (structuredName && codePoint >= Character.MIN_SURROGATE
+                    && codePoint <= Character.MAX_SURROGATE) {
+                throw error("Structured field names containing surrogate-valued Unicode code points "
+                        + "(U+" + Integer.toHexString(codePoint) + ") are not supported");
+            }
+            value.appendCodePoint(codePoint);
         }
 
         private long parseHexEscape(int digitCount, String escapeName) throws IOException {
@@ -432,6 +575,10 @@ public final class NpyFormat {
 
         private IOException error(String message) {
             return new IOException(message + " at header offset " + position);
+        }
+
+        private IOException error(String message, Throwable cause) {
+            return new IOException(message + " at header offset " + position, cause);
         }
 
         private static boolean isDigit(char character) {
