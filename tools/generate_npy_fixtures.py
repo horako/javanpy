@@ -11,6 +11,7 @@ from numpy.lib.format import write_array
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT / "src/test/resources/com/horako/javanpy/npy-header"
 VALUE_FIXTURE_DIR = ROOT / "src/test/resources/com/horako/javanpy/npy-values"
+STRUCTURED_FIXTURE_DIR = ROOT / "src/test/resources/com/horako/javanpy/npy-structured"
 EXPECTED_NUMPY_VERSION = "2.3.3"
 
 
@@ -66,6 +67,92 @@ def save_string_fixtures() -> None:
                              array, (version, 0), VALUE_FIXTURE_DIR)
 
 
+def save_structured_fixtures() -> None:
+    STRUCTURED_FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
+    calibration = np.zeros(2001, dtype=[("xp", "<f8"), ("fp", "<f8")])
+    calibration["xp"] = np.arange(2001) / 2000
+    calibration["fp"] = calibration["xp"] ** 2
+    mixed = np.zeros(2, dtype=[
+        ("signed8", "|i1"), ("unsigned8", "|u1"),
+        ("signed16", "<i2"), ("unsigned16", ">u2"),
+        ("signed32", ">i4"), ("unsigned32", "<u4"),
+        ("signed64", "<i8"), ("unsigned64", ">u8"),
+        ("float32", "<f4"), ("float64", ">f8"),
+    ])
+    for version in (1, 2, 3):
+        save_fixture(f"v{version}_calibration.npy", calibration,
+                     (version, 0), STRUCTURED_FIXTURE_DIR)
+        save_fixture(f"v{version}_mixed.npy", mixed,
+                     (version, 0), STRUCTURED_FIXTURE_DIR)
+
+    layouts = {
+        "reordered": np.dtype([("fp", ">f8"), ("xp", "<f4")]),
+        "padded": np.dtype({
+            "names": ["tag", "value"], "formats": ["|u1", ">f8"],
+            "offsets": [0, 8], "itemsize": 24,
+        }),
+        "offsets": np.dtype({
+            "names": ["tag", "value"], "formats": ["|u1", ">f8"],
+            "offsets": [2, 16], "itemsize": 32,
+        }),
+        "aligned": np.dtype([("tag", "|u1"), ("value", "<f8"), ("code", "<u2")], align=True),
+        "escaped": np.dtype([("quote'\"\\", "<i4"), ("line\nbreak", ">f8")]),
+    }
+    for name, dtype in layouts.items():
+        save_fixture(f"v1_{name}.npy", np.zeros(2, dtype=dtype),
+                     (1, 0), STRUCTURED_FIXTURE_DIR)
+    save_fixture("v1_empty.npy", calibration[:0], (1, 0), STRUCTURED_FIXTURE_DIR)
+    save_fixture("v3_unicode.npy", np.zeros(1, dtype=[("teplota_\u017e", "<f8"), ("\U0001f600", ">u4")]),
+                 (3, 0), STRUCTURED_FIXTURE_DIR)
+
+
+def save_structured_streaming_fixtures() -> None:
+    STRUCTURED_FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
+    types = [
+        ("signed8", "|i1"), ("unsigned8", "|u1"),
+        ("signed16", "<i2"), ("unsigned16", ">u2"),
+        ("signed32", ">i4"), ("unsigned32", "<u4"),
+        ("signed64", "<i8"), ("unsigned64", ">u8"),
+        ("float32", "<f4"), ("float64", ">f8"),
+    ]
+    for order in ("mixed", "le", "be"):
+        marker = "<" if order == "le" else ">"
+        dtype = [(name, code if order == "mixed" or code[0] == "|" else marker + code[1:])
+                 for name, code in types]
+        array = np.zeros(8, dtype=dtype)
+        for name, code in types[:8]:
+            width = np.dtype(code).itemsize * 8
+            if code[1] == "i":
+                array[name] = [-(2 ** (width - 1)), 2 ** (width - 1) - 1, -1, 0, 1, -2, 42, -42]
+            else:
+                array[name] = [0, 2 ** (width - 1) - 1, 2 ** (width - 1), 2 ** width - 1,
+                               1, 2 ** width - 2, 42, 2 ** (width - 1) + 1]
+        array["float32"] = np.array([
+            0, 0x80000000, 0x3fc00000, 0x7f800000,
+            0xff800000, 0x7fc12345, 1, 0x7f7fffff,
+        ], dtype="<u4").view("<f4")
+        array["float64"] = np.array([
+            0, 0x8000000000000000, 0x3ff8000000000000, 0x7ff0000000000000,
+            0xfff0000000000000, 0x7ff8123456789abc, 1, 0x7fefffffffffffff,
+        ], dtype="<u8").view("<f8")
+        save_fixture(f"v1_stream_{order}.npy", array, (1, 0), STRUCTURED_FIXTURE_DIR)
+
+    layouts = {
+        "offsets": np.dtype({
+            "names": ["tag", "value", "code"], "formats": ["|u1", ">f8", "<u2"],
+            "offsets": [3, 16, 27], "itemsize": 40,
+        }),
+        "aligned": np.dtype([("tag", "|u1"), ("value", "<f8"), ("code", "<u2")], align=True),
+    }
+    for name, dtype in layouts.items():
+        array = np.zeros(2, dtype=dtype)
+        array.view("u1")[:] = 0xa5
+        array["tag"] = [7, 255]
+        array["value"] = [-1.25, 3.5]
+        array["code"] = [65535, 0x1234]
+        save_fixture(f"v1_stream_{name}.npy", array, (1, 0), STRUCTURED_FIXTURE_DIR)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -75,6 +162,9 @@ def main() -> None:
     )
     parser.add_argument("--strings-only", action="store_true", help="generate only S and U fixtures")
     parser.add_argument("--eager-only", action="store_true", help="generate only empty and higher-rank eager fixtures")
+    parser.add_argument("--structured-only", action="store_true", help="generate only structured metadata fixtures")
+    parser.add_argument("--structured-streaming-only", action="store_true",
+                        help="generate only structured streaming fixtures")
     args = parser.parse_args()
     if np.__version__ != EXPECTED_NUMPY_VERSION:
         raise SystemExit(
@@ -98,6 +188,17 @@ def main() -> None:
     if args.eager_only:
         save_eager_fixtures()
         print(f"Generated eager NPY fixtures with NumPy {np.__version__}")
+        return
+
+    if args.structured_streaming_only:
+        save_structured_streaming_fixtures()
+        print(f"Generated structured streaming NPY fixtures with NumPy {np.__version__}")
+        return
+
+    if args.structured_only:
+        save_structured_fixtures()
+        save_structured_streaming_fixtures()
+        print(f"Generated structured NPY fixtures with NumPy {np.__version__}")
         return
 
     scalar = np.array(7, dtype=np.dtype("<i4"))
@@ -131,6 +232,8 @@ def main() -> None:
         save_fixture(name, array, (1, 0), VALUE_FIXTURE_DIR)
     save_unsupported_fixtures()
     save_string_fixtures()
+    save_structured_fixtures()
+    save_structured_streaming_fixtures()
 
     print(f"Generated NPY fixtures with NumPy {np.__version__}")
 

@@ -25,6 +25,10 @@ import java.util.Objects;
  * and decode-workspace estimates. Existing metadata and caller-requested
  * exports are excluded. This does not guarantee available heap;
  * {@link OutOfMemoryError} is not caught.</p>
+ *
+ * <p>Structured field projections have derived scalar headers and native-width
+ * integer backing. Their allocation budget is enforced collectively by
+ * {@link NpyStructuredArray}, not independently per field.</p>
  */
 public final class NpyArray {
     static final long MAX_ALLOCATION_BYTES = 256L * 1024 * 1024;
@@ -45,6 +49,13 @@ public final class NpyArray {
         this.strides = strides;
         this.storage = storage;
         this.options = options;
+    }
+
+    /** Takes exclusive ownership of a preflighted numeric column and immutable shared strides. */
+    static NpyArray fromOwnedNumericColumn(NpyVersion version, NpyDType dtype, List<Long> shape,
+                                          boolean fortranOrder, long count, long[] strides, Object storage) {
+        NpyHeader derivedHeader = new NpyHeader(dtype.descriptor(), fortranOrder, shape);
+        return new NpyArray(version, derivedHeader, dtype, count, strides, storage, NpyReadOptions.DEFAULT);
     }
 
     static NpyArray read(NpyVersion version, NpyHeader header, NpyDType dtype,
@@ -152,7 +163,7 @@ public final class NpyArray {
     /** Returns the NPY format version. */
     public NpyVersion version() { return version; }
 
-    /** Returns the immutable parsed header. */
+    /** Returns the parsed scalar header, or derived scalar metadata for a structured field column. */
     public NpyHeader header() { return header; }
 
     /** Returns the validated dtype, preserving its original descriptor. */
@@ -173,14 +184,12 @@ public final class NpyArray {
     /** Gets a signed integer or uint8/16/32 exactly. */
     public long getLong(long... indices) {
         requireLong();
-        return ((long[]) storage)[offset(indices)];
+        return integerValue(offset(indices));
     }
 
     /** Gets uint64 exactly, allocating a BigInteger only for this access. */
     public BigInteger getUnsignedLong(long... indices) {
-        long bits = getUnsignedLongBits(indices);
-        BigInteger value = BigInteger.valueOf(bits & Long.MAX_VALUE);
-        return bits < 0 ? value.setBit(Long.SIZE - 1) : value;
+        return NpyNumericDecoder.unsignedLongToBigInteger(getUnsignedLongBits(indices));
     }
 
     /** Gets the raw 64 bits of a uint64 as a signed Java long. */
@@ -261,7 +270,14 @@ public final class NpyArray {
     /** Copies signed integers or uint8/16/32 in physical file order. */
     public long[] toLongArray() {
         requireLong();
-        return ((long[]) storage).clone();
+        if (storage instanceof long[] values) {
+            return values.clone();
+        }
+        long[] values = new long[Math.toIntExact(elementCount)];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = integerValue(i);
+        }
+        return values;
     }
 
     /** Copies raw uint64 bits in physical file order. */
@@ -305,20 +321,55 @@ public final class NpyArray {
     }
 
     private int offset(long[] indices) {
+        return offset(shape(), strides, indices);
+    }
+
+    static int offset(List<Long> shape, long[] strides, long[] indices) {
         Objects.requireNonNull(indices, "indices");
-        if (indices.length != rank()) {
-            throw new IllegalArgumentException("Expected " + rank() + " indices, received " + indices.length);
+        if (indices.length != strides.length) {
+            throw new IllegalArgumentException("Expected " + strides.length + " indices, received " + indices.length);
         }
         long offset = 0;
         for (int axis = 0; axis < indices.length; axis++) {
             long index = indices[axis];
-            if (index < 0 || index >= shape().get(axis)) {
+            if (index < 0 || index >= shape.get(axis)) {
                 throw new IndexOutOfBoundsException("Index " + index + " outside axis " + axis
-                        + " of size " + shape().get(axis));
+                        + " of size " + shape.get(axis));
             }
             offset += index * strides[axis];
         }
         return Math.toIntExact(offset);
+    }
+
+    private long integerValue(int element) {
+        if (storage instanceof long[] values) {
+            return values[element];
+        }
+        long bits = integerBits(element);
+        int width = (int) dtype.itemWidthBytes();
+        return dtype.kind() == NpyDType.Kind.SIGNED_INTEGER
+                ? NpyNumericDecoder.signedLong(bits, width) : NpyNumericDecoder.unsignedLong(bits, width);
+    }
+
+    private long integerBits(int element) {
+        return switch (storage) {
+            case byte[] values -> Byte.toUnsignedLong(values[element]);
+            case short[] values -> Short.toUnsignedLong(values[element]);
+            case int[] values -> Integer.toUnsignedLong(values[element]);
+            case long[] values -> values[element];
+            default -> throw new IllegalStateException("Invalid integer column storage");
+        };
+    }
+
+    /** Reads raw numeric bits at an already validated physical index, without exporting storage. */
+    long numericBits(int element) {
+        return switch (dtype.kind()) {
+            case SIGNED_INTEGER, UNSIGNED_INTEGER -> integerBits(element);
+            case FLOAT -> dtype.itemWidthBytes() == Float.BYTES
+                    ? Integer.toUnsignedLong(Float.floatToRawIntBits(((float[]) storage)[element]))
+                    : Double.doubleToRawLongBits(((double[]) storage)[element]);
+            default -> throw incompatible();
+        };
     }
 
     private void requireLong() {

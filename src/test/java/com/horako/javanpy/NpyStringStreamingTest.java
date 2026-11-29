@@ -463,6 +463,36 @@ class NpyStringStreamingTest {
     }
 
     @Test
+    void unicodeTruncationInSecondChunkReportsWholeElementAndPermanentlyFails() throws IOException {
+        ProbeInput input = new ProbeInput(npy("<U2050", "(1,)", new byte[8193]));
+        NpyReader reader = NpyReader.open(input);
+        EOFException failure = assertThrows(EOFException.class, reader::readString);
+        assertEquals("Truncated NPY payload: expected 8200 bytes for an element, received 8193",
+                failure.getMessage());
+        assertFailed(reader, input, failure);
+        int calls = input.calls;
+        reader.close();
+        assertFailed(reader, input, failure);
+        assertEquals(calls, input.calls);
+        assertFalse(input.closed);
+    }
+
+    @Test
+    void unicodeTransientFailureInSecondChunkRetainsIdentityAndPermanentlyFails() throws IOException {
+        TransientFailureInput input = new TransientFailureInput(npy("<U2050", "(1,)", new byte[8200]));
+        NpyReader reader = NpyReader.open(input);
+        input.failAt = input.position + 8193;
+        assertSame(input.failure, assertThrows(IOException.class, reader::readString));
+        assertTrue(input.failed);
+        assertEquals(input.failAt, input.position);
+        int calls = input.calls;
+        assertFailed(reader, input.failure);
+        reader.close();
+        assertFailed(reader, input.failure);
+        assertEquals(calls, input.calls);
+    }
+
+    @Test
     void singleByteOnlyStreamsStopAtEachElementAndPayloadBoundary() throws IOException {
         for (String descriptor : List.of("|S8", "<U2", ">U2")) {
             byte[] element = descriptor.contains("S") ? "ABCDEFGH".getBytes(StandardCharsets.US_ASCII)

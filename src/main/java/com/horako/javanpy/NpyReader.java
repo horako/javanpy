@@ -90,6 +90,94 @@ public final class NpyReader implements AutoCloseable {
         }
     }
 
+    /** Opens a rank-one structured reader without taking ownership of the stream. */
+    public static NpyStructuredReader openStructured(InputStream input) throws IOException {
+        return openStructured(input, NpyReadOptions.DEFAULT);
+    }
+
+    /**
+     * Opens a rank-one numeric structured reader without consuming payload bytes.
+     * Current options affect only scalar strings and have no effect on numeric records.
+     *
+     * @throws NullPointerException if input or options is null
+     * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
+     */
+    public static NpyStructuredReader openStructured(InputStream input, NpyReadOptions options) throws IOException {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(options, "options");
+        return NpyStructuredReader.initialize(input, false);
+    }
+
+    /** Opens a rank-one structured reader that owns the path's stream. */
+    public static NpyStructuredReader openStructured(Path path) throws IOException {
+        return openStructured(path, NpyReadOptions.DEFAULT);
+    }
+
+    /**
+     * Opens a rank-one numeric structured reader, closing the owned stream if
+     * initialization fails. Current options have no effect on numeric records.
+     *
+     * @throws NullPointerException if path or options is null
+     * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
+     */
+    public static NpyStructuredReader openStructured(Path path, NpyReadOptions options) throws IOException {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(options, "options");
+        InputStream input = Files.newInputStream(path);
+        try {
+            return NpyStructuredReader.initialize(input, true);
+        } catch (IOException | RuntimeException | Error failure) {
+            closeAfterFailure(input, failure);
+            throw failure;
+        }
+    }
+
+    /** Eagerly reads a rank-one structured array without closing the supplied stream. */
+    public static NpyStructuredArray readStructured(InputStream input) throws IOException {
+        return readStructured(input, NpyReadOptions.DEFAULT);
+    }
+
+    /**
+     * Eagerly reads numeric structured columns within one aggregate 256 MiB budget.
+     * The caller's stream remains open on success and failure. Options currently
+     * have no effect on numeric structured fields.
+     *
+     * @throws NullPointerException if input or options is null
+     * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
+     */
+    public static NpyStructuredArray readStructured(InputStream input, NpyReadOptions options) throws IOException {
+        try (NpyStructuredReader reader = openStructured(input, options)) {
+            return NpyStructuredArray.read(reader);
+        }
+    }
+
+    /** Eagerly reads a rank-one structured array, closing the path's stream on every exit. */
+    public static NpyStructuredArray readStructured(Path path) throws IOException {
+        return readStructured(path, NpyReadOptions.DEFAULT);
+    }
+
+    /**
+     * Eagerly reads numeric structured columns, closing the owned stream on success
+     * or failure. Current options have no effect on numeric fields.
+     *
+     * @throws NullPointerException if path or options is null
+     * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
+     */
+    public static NpyStructuredArray readStructured(Path path, NpyReadOptions options) throws IOException {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(options, "options");
+        InputStream input = Files.newInputStream(path);
+        NpyStructuredArray array;
+        try {
+            array = readStructured(input, options);
+        } catch (IOException | RuntimeException | Error failure) {
+            closeAfterFailure(input, failure);
+            throw failure;
+        }
+        input.close();
+        return array;
+    }
+
     private static void closeAfterFailure(InputStream input, Throwable failure) {
         try {
             input.close();

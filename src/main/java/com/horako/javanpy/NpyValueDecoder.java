@@ -1,11 +1,9 @@
 package com.horako.javanpy;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
@@ -50,11 +48,7 @@ final class NpyValueDecoder {
             throw new IllegalArgumentException("NPY payload size exceeds the supported long range");
         }
         this.width = dtype.itemWidthBytes();
-        this.littleEndian = switch (dtype.byteOrder()) {
-            case LITTLE_ENDIAN -> true;
-            case BIG_ENDIAN, NOT_APPLICABLE -> false;
-            case NATIVE -> ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
-        };
+        this.littleEndian = NpyNumericDecoder.isLittleEndian(dtype.byteOrder());
         this.remaining = elementCount;
     }
 
@@ -72,16 +66,14 @@ final class NpyValueDecoder {
                 || (dtype.kind() == NpyDType.Kind.UNSIGNED_INTEGER && width < Long.BYTES));
         long bits = readBits();
         long value = dtype.kind() == NpyDType.Kind.SIGNED_INTEGER
-                ? (bits << (Long.SIZE - width * Byte.SIZE)) >> (Long.SIZE - width * Byte.SIZE)
-                : bits;
+                ? NpyNumericDecoder.signedLong(bits, (int) width)
+                : NpyNumericDecoder.unsignedLong(bits, (int) width);
         remaining--;
         return value;
     }
 
     BigInteger readUnsignedLong() throws IOException {
-        long bits = readUnsignedLongBits();
-        BigInteger value = BigInteger.valueOf(bits & Long.MAX_VALUE);
-        return bits < 0 ? value.setBit(Long.SIZE - 1) : value;
+        return NpyNumericDecoder.unsignedLongToBigInteger(readUnsignedLongBits());
     }
 
     long readUnsignedLongBits() throws IOException {
@@ -93,14 +85,14 @@ final class NpyValueDecoder {
 
     float readFloat() throws IOException {
         ensureReadable(dtype.kind() == NpyDType.Kind.FLOAT && width == Float.BYTES);
-        float value = Float.intBitsToFloat((int) readBits());
+        float value = NpyNumericDecoder.floatFromBits(readBits());
         remaining--;
         return value;
     }
 
     double readDouble() throws IOException {
         ensureReadable(dtype.kind() == NpyDType.Kind.FLOAT && width == Double.BYTES);
-        double value = Double.longBitsToDouble(readBits());
+        double value = NpyNumericDecoder.doubleFromBits(readBits());
         remaining--;
         return value;
     }
@@ -174,11 +166,7 @@ final class NpyValueDecoder {
                 int length = (int) Math.min(buffer.length, width - offset);
                 readFully(buffer, length, offset);
                 for (int i = 0; i < length; i += Integer.BYTES) {
-                    long codePoint = 0;
-                    for (int j = 0; j < Integer.BYTES; j++) {
-                        int index = littleEndian ? i + Integer.BYTES - 1 - j : i + j;
-                        codePoint = (codePoint << Byte.SIZE) | Byte.toUnsignedInt(buffer[index]);
-                    }
+                    long codePoint = NpyNumericDecoder.bits(buffer, i, Integer.BYTES, littleEndian);
                     if (codePoint > Character.MAX_CODE_POINT
                             || (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)) {
                         throw new IOException("Invalid Unicode scalar 0x" + Long.toHexString(codePoint)
@@ -230,15 +218,7 @@ final class NpyValueDecoder {
     }
 
     private void readFully(byte[] bytes, int destinationOffset, int length, long offset) throws IOException {
-        // InputStream's default bulk read can suppress I/O failures after partial progress.
-        for (int received = 0; received < length; received++) {
-            int next = input.read();
-            if (next < 0) {
-                throw new EOFException("Truncated NPY payload: expected " + width
-                        + " bytes for an element, received " + (offset + received));
-            }
-            bytes[destinationOffset + received] = (byte) next;
-        }
+        NpyNumericDecoder.readFully(input, bytes, destinationOffset, length, width, offset);
     }
 
     private void ensureReadable(boolean compatible) {
@@ -267,24 +247,10 @@ final class NpyValueDecoder {
 
     private long readBits() throws IOException {
         try {
-            for (int i = 0; i < width; i++) {
-                int next = input.read();
-                if (next < 0) {
-                    throw new EOFException("Truncated NPY payload: expected " + width
-                            + " bytes for an element, received " + i);
-                }
-                scratch[i] = (byte) next;
-            }
+            return NpyNumericDecoder.readBits(input, scratch, (int) width, littleEndian);
         } catch (IOException exception) {
             failure = exception;
             throw exception;
         }
-
-        long bits = 0;
-        for (int i = 0; i < width; i++) {
-            int index = littleEndian ? Math.toIntExact(width) - 1 - i : i;
-            bits = (bits << Byte.SIZE) | Byte.toUnsignedLong(scratch[index]);
-        }
-        return bits;
     }
 }
