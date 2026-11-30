@@ -17,7 +17,7 @@ public final class NpyDType {
 
     /**
      * The descriptor's byte-order marker. An omitted marker means {@link #NATIVE}.
-     * A future decoder must resolve native order on the reading platform.
+     * Decoders resolve native order on the reading platform.
      */
     public enum ByteOrder {
         LITTLE_ENDIAN, BIG_ENDIAN, NATIVE, NOT_APPLICABLE

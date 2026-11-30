@@ -1,6 +1,7 @@
 # javanpy
 
-Java library for reading NumPy .npy files
+Read NumPy `.npy` arrays in Java 21 or later, without runtime dependencies or
+Python at runtime.
 
 The library reads and validates NPY metadata headers and scalar dtype descriptors,
 and streams numeric, boolean and fixed-width string values in physical file order.
@@ -9,6 +10,105 @@ multidimensional access. Structured numeric and fixed-width `S`/`U` dtype header
 can be inspected without reading their payload. Rank-one mixed numeric/string
 structured arrays can be streamed as immutable record snapshots or loaded eagerly
 into native-width numeric, flat byte-string and validated Unicode columns.
+
+## Installation
+
+The initial planned release is **0.1.0**. Its planned Maven coordinates are
+**NOT YET PUBLISHED**; do not expect this dependency to resolve from Maven Central:
+
+```xml
+<dependency>
+    <groupId>com.horako</groupId>
+    <artifactId>javanpy</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+For now, build and install from source using Java 21 or later and Maven:
+
+```sh
+git clone https://github.com/horako/javanpy.git
+cd javanpy
+mvn clean install
+```
+
+The current checkout installs `com.horako:javanpy:0.1-SNAPSHOT` into your local
+Maven repository. Use `<version>0.1-SNAPSHOT</version>` in your application's
+dependency declaration to consume that local build. The planned release number
+does not change the current POM version.
+
+## Quick start
+
+Save this complete example as `ReadNpy.java` in a project with the dependency
+above. Pass the path to a **float64** (`f8`) NPY file as its sole argument:
+
+```java
+import com.horako.javanpy.NpyReader;
+import java.io.IOException;
+import java.nio.file.Path;
+
+public class ReadNpy {
+    public static void main(String[] args) throws IOException {
+        if (args.length != 1) {
+            throw new IllegalArgumentException("Usage: ReadNpy <float64.npy>");
+        }
+        try (NpyReader reader = NpyReader.open(Path.of(args[0]))) {
+            System.out.println("Shape: " + reader.header().shape());
+            while (reader.hasNext()) {
+                System.out.println(reader.readDouble());
+            }
+        }
+    }
+}
+```
+
+Use the accessor matching your dtype, not a generic numeric conversion.
+The examples below are snippets: paths, streams and field names stand for your
+own data, and standard Java and `com.horako.javanpy` imports are omitted.
+
+## Supported formats and limitations
+
+NPY **1.0, 2.0 and 3.0** are supported. Header parsing uses ASCII for v1/v2
+and UTF-8 for v3, with a **1 MiB header limit**. This library reads NPY files;
+it does not write arrays or unpack `.npz` archives.
+
+| Dtype / layout | Scalar streaming and eager loading | Structured field support |
+| --- | --- | --- |
+| Signed int8/16/32/64 (`i1/i2/i4/i8`) | Yes; exact `long` access | Yes |
+| Unsigned uint8/16/32 (`u1/u2/u4`) | Yes; exact `long` access | Yes |
+| Unsigned uint64 (`u8`) | Yes; exact `BigInteger`, plus eager raw `long` bits | Yes; exact and raw-bit getters |
+| float32 / float64 (`f4/f8`) | Yes; `float` / `double` | Yes |
+| Boolean (`b1`, `?`) | Yes; zero is false, any nonzero byte is true | No |
+| Fixed-width byte strings (`Sn`) | Yes; `byte[]` or explicit strict charset decoding | Yes |
+| Fixed-width UTF-32 Unicode (`Un`) | Yes; validated Java `String` | Yes |
+| Structured arrays of the supported numeric/S/U fields | Separate `openStructured` / `readStructured` APIs | Rank-one values; metadata at any rank |
+| float16, extended-precision floats, complex | No | No |
+| datetime / timedelta | No | No |
+| Object / pickle, variable-width `T` / `StringDType` | No; never unpickled | No |
+| Standalone void (`V`), nested structures, subarrays | No | Only unnamed `\|Vn` serialized padding is accepted |
+
+Scalar dtypes support scalars (`shape == ()`), empty arrays, and multidimensional
+C- or Fortran-order arrays. Streaming follows physical file order; eager indexing
+uses logical coordinates. Little-, big- and native-endian numeric/Unicode
+descriptors are supported, including mixed byte orders in structured fields.
+`S0` and `U0` are supported, including entirely zero-byte structured records.
+
+Structured fields require unique, nonempty names and a flat descriptor list.
+Titles/aliases, named void fields, boolean fields, overlapping/out-of-order
+layouts and Python surrogate-valued field names are unsupported. Serialized
+padding from NumPy aligned/explicit-offset layouts is supported; alignment is not
+inferred. See [structured metadata](#structured-header-metadata) for details.
+
+Value readers require element counts and payload sizes to fit checked `long`
+arithmetic. Eager counts must also fit Java array lengths, as must each flat `S`
+backing byte array. Nonempty string values are limited to **16 MiB encoded bytes**
+and **16 Mi UTF-16 code units** after decoding; empty arrays may retain wider
+descriptors. There are no bulk streaming, reshape, or mutable-view APIs.
+Eager allocation is **unlimited by default**, not guaranteed to fit the heap;
+set an optional [`maxEagerAllocationBytes` budget](#eager-allocation-budgets) or
+prefer streaming for large or untrusted inputs.
+
+## Scalar streaming
 
 ```java
 try (NpyReader reader = NpyReader.open(path)) {
@@ -536,24 +636,30 @@ An externally buffered stream may prefetch data beyond the NPY payload. If
 additional data follows the payload, continue reading through the same buffered
 stream.
 
-## Requirements
+## Contributing
 
-- Java 21
-- Maven
-
-## Build and test
-
-Run the unit tests with:
-
-```sh
-mvn test
-```
-
-Build the project with:
+Use Java 21 or later and Maven. Open an
+[issue](https://github.com/horako/javanpy/issues) for a bug report or proposed
+change, and submit a [pull request](https://github.com/horako/javanpy/pulls)
+targeting `main` with relevant tests and documentation.
+Before submitting, run:
 
 ```sh
-mvn package
+mvn clean verify
 ```
+
+The build compiles for Java 21. When testing on a newer JDK, state the actual
+version; it does not replace running on Java 21. Python and NumPy are optional
+and needed only for [fixture regeneration](#regenerating-npy-test-fixtures), not
+for the Maven tests. Follow [AGENTS.md](AGENTS.md) when using a coding agent.
+Design and implementation details are in [docs/architecture.md](docs/architecture.md).
+
+## Versioning
+
+The initial planned public release is **0.1.0**. Before 1.0, breaking API changes
+may occur in future minor versions (for example, 0.1.x to 0.2.0). Changes,
+including breaking changes and migration guidance where needed, should be
+documented in release notes.
 
 ## Regenerating NPY test fixtures
 

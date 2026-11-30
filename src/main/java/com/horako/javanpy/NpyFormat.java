@@ -67,7 +67,10 @@ public final class NpyFormat {
 
     /**
      * Reads and validates an NPY header, leaving the input positioned at the array data.
-     * The input stream remains open. Structured dtype descriptors are not supported.
+     * The input stream remains open. This scalar-header entry point rejects
+     * structured descriptors; use {@link #readStructuredHeader(InputStream)}
+     * for structured metadata. Scalar descriptor strings are retained without
+     * validating value support; use {@link NpyDType#parse(String)} for that.
      *
      * @param input the stream positioned at the beginning of an NPY file
      * @return the metadata declared by the NPY header

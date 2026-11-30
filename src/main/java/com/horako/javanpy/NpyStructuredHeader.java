@@ -6,7 +6,8 @@ import java.util.Objects;
 /**
  * Immutable metadata declared by a structured NPY header.
  * Shape metadata supports any rank without validating element-count or payload-size products.
- * This class does not provide structured payload reading.
+ * For rank-one structured payloads, use {@link NpyReader#openStructured(java.io.InputStream)}
+ * or {@link NpyReader#readStructured(java.io.InputStream)}.
  */
 public final class NpyStructuredHeader {
     private final NpyStructuredDType dtype;
