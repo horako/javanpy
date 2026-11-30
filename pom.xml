@@ -6,7 +6,7 @@
 
     <groupId>com.horako</groupId>
     <artifactId>javanpy</artifactId>
-    <version>0.1-SNAPSHOT</version>
+    <version>0.1.0</version>
     <name>javanpy</name>
     <description>Java library for reading NumPy .npy files</description>
     <url>https://github.com/horako/javanpy</url>

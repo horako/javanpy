@@ -1,8 +1,8 @@
 # Manual Maven Central release
 
-The planned first release is `com.horako:javanpy:0.1.0`, not yet published.
-The preparation POM stays at `0.1-SNAPSHOT`. Configuration approval does not
-authorize version changes, signing, upload, publication, tags or GitHub Releases.
+The first release candidate is `com.horako:javanpy:0.1.0`, not yet published.
+The candidate POM is `0.1.0`. Preparing this source revision does not authorize
+signing, upload, publication, tags or GitHub Releases.
 Each release action below requires maintainer authorization.
 
 ## Ordinary builds and PR CI
@@ -16,9 +16,9 @@ mvn clean verify
 The ordinary build runs tests and attaches main, sources and Javadoc JARs:
 
 ```text
-target/javanpy-0.1-SNAPSHOT.jar
-target/javanpy-0.1-SNAPSHOT-sources.jar
-target/javanpy-0.1-SNAPSHOT-javadoc.jar
+target/javanpy-0.1.0.jar
+target/javanpy-0.1.0-sources.jar
+target/javanpy-0.1.0-javadoc.jar
 ```
 
 Doclint is active and Javadoc errors fail the build; missing-documentation
@@ -51,7 +51,8 @@ and sources JARs. It is staged as a Javadoc resource and included as
 
 ## Release preparation
 
-1. Review and merge configuration changes while keeping `0.1-SNAPSHOT`.
+1. Confirm the Maven Central configuration preparation, done at `0.1-SNAPSHOT`,
+   is merged into `main`.
    The approved developer metadata is ID/name `horako` and public URL
    `https://github.com/horako`. Do not add a legal name, email or organization
    without separate approval. Verify effective profile activation as described

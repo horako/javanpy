@@ -13,7 +13,7 @@ into native-width numeric, flat byte-string and validated Unicode columns.
 
 ## Installation
 
-The initial planned release is **0.1.0**. Its planned Maven coordinates are
+The first release candidate uses version **0.1.0**. Its Maven coordinates are
 **NOT YET PUBLISHED**; do not expect this dependency to resolve from Maven Central:
 
 ```xml
@@ -32,10 +32,10 @@ cd javanpy
 mvn clean install
 ```
 
-The current checkout installs `com.horako:javanpy:0.1-SNAPSHOT` into your local
-Maven repository. Use `<version>0.1-SNAPSHOT</version>` in your application's
-dependency declaration to consume that local build. The planned release number
-does not change the current POM version.
+The current checkout installs `com.horako:javanpy:0.1.0` into your local
+Maven repository. Use `<version>0.1.0</version>` in your application's
+dependency declaration to consume that local release candidate. Installing
+locally does not publish it to Maven Central.
 
 ## Quick start
 
