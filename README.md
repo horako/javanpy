@@ -653,6 +653,7 @@ version; it does not replace running on Java 21. Python and NumPy are optional
 and needed only for [fixture regeneration](#regenerating-npy-test-fixtures), not
 for the Maven tests. Follow [AGENTS.md](AGENTS.md) when using a coding agent.
 Design and implementation details are in [docs/architecture.md](docs/architecture.md).
+Maintainer release instructions are in [docs/releasing.md](docs/releasing.md).
 
 ## Versioning
 
