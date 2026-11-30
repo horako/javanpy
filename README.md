@@ -613,3 +613,7 @@ python -B -m unittest discover -s tools -p 'test_generate_npy_fixtures.py'
 
 This optional regeneration check requires the same NumPy environment; it is not
 part of the Maven test runtime.
+
+## License
+
+This project is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
