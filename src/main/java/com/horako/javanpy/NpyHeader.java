@@ -6,8 +6,9 @@ import java.util.Objects;
 /**
  * Metadata declared by an NPY file header.
  *
- * <p>The dtype descriptor is preserved as written. Structured dtype descriptors are
- * not supported by the current header reader.</p>
+ * <p>The scalar dtype descriptor is preserved as written. For structured dtype
+ * metadata, use {@link NpyFormat#readStructuredHeader(java.io.InputStream)}
+ * and {@link NpyStructuredHeader} instead.</p>
  *
  * @param descr the scalar string dtype descriptor
  * @param fortranOrder whether the array data is stored in Fortran order
