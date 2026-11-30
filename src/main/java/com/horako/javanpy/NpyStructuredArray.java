@@ -8,11 +8,14 @@ import java.util.List;
  * Field projections are existing immutable {@link NpyArray} instances, not copies.
  * Their scalar headers are derived metadata, not the original structured header.
  *
- * <p>Native-width numeric columns, flat S bytes, conservative U reference/object/content
- * estimates, shared strides and decoder workspace must fit one aggregate 256 MiB
- * budget. Parsed metadata, unreserved JVM overhead and caller-requested
- * exports/snapshots are excluded. This does not guarantee available heap;
- * {@link OutOfMemoryError} is not caught.</p>
+ * <p>Eager loading has no aggregate allocation limit by default. A finite
+ * {@link NpyReadOptions#maxEagerAllocationBytes()} budget counts native-width
+ * numeric columns, flat S bytes, conservative U reference/object/content
+ * estimates, shared strides and decoder workspace collectively. Parsed/derived
+ * metadata, unreserved JVM overhead and caller-requested exports, snapshots and
+ * charset conversions are excluded. Array capacities and per-element string
+ * limits always apply. Neither unlimited loading nor a budget guarantees
+ * available heap; {@link OutOfMemoryError} is not caught.</p>
  */
 public final class NpyStructuredArray {
     private final NpyVersion version;
@@ -34,7 +37,7 @@ public final class NpyStructuredArray {
 
     static NpyStructuredArray read(NpyStructuredReader reader) throws IOException {
         NpyStructuredDType dtype = reader.dtype();
-        int length = checkedLength(dtype, reader.elementCount(), reader.rank());
+        int length = checkedLength(dtype, reader.elementCount(), reader.rank(), reader.options());
         long[] strides = {length == 0 ? 0 : 1};
         Object[] columns = new Object[dtype.fields().size()];
         for (int field = 0; field < columns.length; field++) {
@@ -74,12 +77,45 @@ public final class NpyStructuredArray {
     }
 
     static int checkedLength(NpyStructuredDType dtype, long count, int rank) throws IOException {
+        return checkedLength(dtype, count, rank, NpyReadOptions.DEFAULT);
+    }
+
+    static int checkedLength(NpyStructuredDType dtype, long count, int rank, NpyReadOptions options)
+            throws IOException {
         if (rank != 1 || count < 0 || count > Integer.MAX_VALUE) {
-            throw allocationLimit();
+            throw new IOException("Eager structured array requires rank one and a nonnegative Java-array-sized count");
         }
         if (count != 0 && dtype.itemWidthBytes() > Long.MAX_VALUE / count) {
             throw new IOException("Structured NPY payload size exceeds the supported long range");
         }
+        for (NpyStructuredField field : dtype.fields()) {
+            NpyDType type = field.dtype();
+            try {
+                NpyStringDecoder.validateWidth(type, count);
+            } catch (IllegalArgumentException exception) {
+                throw new IOException("Unsupported structured field " + field.name() + ": "
+                        + exception.getMessage(), exception);
+            }
+            if (count == 0) {
+                continue;
+            }
+            long width = type.itemWidthBytes();
+            if (type.kind() == NpyDType.Kind.BYTE_STRING && width > Integer.MAX_VALUE / count) {
+                throw new IOException("Eager structured S field " + field.name()
+                        + " exceeds flat Java backing-storage capacity");
+            }
+            if (type.kind() == NpyDType.Kind.UNICODE) {
+                NpyStringDecoder.checkedStringLength(width / Integer.BYTES * 2);
+            }
+        }
+        if (options.maxEagerAllocationBytes() != Long.MAX_VALUE) {
+            checkAllocationBudget(dtype, count, rank, options.maxEagerAllocationBytes());
+        }
+        return (int) count;
+    }
+
+    private static void checkAllocationBudget(NpyStructuredDType dtype, long count, int rank, long budget)
+            throws IOException {
         try {
             long fixed = Math.multiplyExact((long) rank, Long.BYTES);
             long bytesPerRecord = 0;
@@ -97,17 +133,12 @@ public final class NpyStructuredArray {
                 if (count == 0) {
                     continue;
                 }
-                NpyStringDecoder.validateWidth(type, count);
                 long width = type.itemWidthBytes();
                 long storage = width;
                 if (bytes) {
-                    if (Math.multiplyExact(count, width) > Integer.MAX_VALUE) {
-                        throw allocationLimit();
-                    }
                     byteStaging = Math.addExact(byteStaging, width);
                     hasBytes = true;
                 } else if (unicode) {
-                    NpyStringDecoder.checkedStringLength(width / Integer.BYTES * 2);
                     storage = Math.addExact(width, NpyStringDecoder.EAGER_UNICODE_VALUE_BYTES);
                     unicodeWorkspace = Math.max(unicodeWorkspace, NpyStringDecoder.unicodeWorkspaceBytes(width));
                     hasUnicode = true;
@@ -125,20 +156,13 @@ public final class NpyStructuredArray {
                 }
             }
             long total = Math.addExact(fixed, Math.multiplyExact(count, bytesPerRecord));
-            if (total > NpyArray.MAX_ALLOCATION_BYTES) {
-                throw allocationLimit();
+            if (total > budget) {
+                throw new IOException("Estimated eager structured allocation of " + total
+                        + " bytes exceeds configured limit of " + budget + " bytes");
             }
         } catch (ArithmeticException exception) {
             throw new IOException("Eager structured allocation size exceeds the supported long range", exception);
-        } catch (IllegalArgumentException exception) {
-            throw new IOException("Unsupported structured string allocation: " + exception.getMessage(), exception);
         }
-        return (int) count;
-    }
-
-    private static IOException allocationLimit() {
-        return new IOException("Eager structured array exceeds rank-one, Java backing-storage "
-                + "or aggregate 256 MiB allocation limit");
     }
 
     private static void store(Object column, int row, long bits) {

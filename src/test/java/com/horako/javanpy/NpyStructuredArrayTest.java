@@ -133,8 +133,8 @@ class NpyStructuredArrayTest {
         NpyArray scalarArray = NpyReader.read(new ProbeInput(scalar));
         assertEquals(long[].class, internal(scalarArray, "storage").getClass());
         assertEquals(255, scalarArray.getLong(0));
-        assertEquals((NpyArray.MAX_ALLOCATION_BYTES - 8) / 8,
-                NpyArray.checkedLength(NpyDType.parse("|u1"), (NpyArray.MAX_ALLOCATION_BYTES - 8) / 8, 1));
+        assertEquals(Integer.MAX_VALUE,
+                NpyArray.checkedLength(NpyDType.parse("|u1"), Integer.MAX_VALUE, 1));
     }
 
     @Test
@@ -260,25 +260,26 @@ class NpyStructuredArrayTest {
 
     @Test
     void aggregateBudgetIncludesNativeWidthsSharedStridesAndWorkspaceWithoutAllocating() throws IOException {
-        long budget = NpyArray.MAX_ALLOCATION_BYTES;
+        long budget = 256L * 1024 * 1024;
+        NpyReadOptions options = new NpyReadOptions(false, budget);
         for (String format : List.of("|i1", "|u1", "<i2", ">u2", "<i4", ">u4", "<i8", ">u8", "<f4", ">f8")) {
             NpyStructuredDType dtype = dtype("[('x','" + format + "')]");
             long maximum = (budget - 8 - 16) / dtype.itemWidthBytes();
-            assertEquals(maximum, NpyStructuredArray.checkedLength(dtype, maximum, 1));
-            assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(dtype, maximum + 1, 1));
+            assertEquals(maximum, NpyStructuredArray.checkedLength(dtype, maximum, 1, options));
+            assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(dtype, maximum + 1, 1, options));
         }
         NpyStructuredDType twoBytes = dtype("[('a','|u1'),('b','|u1')]");
         long exactBoundary = (budget - 8 - 24) / 2;
         assertEquals(budget, exactBoundary * 2 + 8 + 24);
-        assertEquals(exactBoundary, NpyStructuredArray.checkedLength(twoBytes, exactBoundary, 1));
-        assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(twoBytes, exactBoundary + 1, 1));
+        assertEquals(exactBoundary, NpyStructuredArray.checkedLength(twoBytes, exactBoundary, 1, options));
+        assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(twoBytes, exactBoundary + 1, 1, options));
         NpyStructuredDType twoLongs = dtype("[('a','<i8'),('b','>u8')]");
         assertEquals(20_000_000, NpyArray.checkedLength(NpyDType.parse("<i8"), 20_000_000, 1));
-        assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(twoLongs, 20_000_000, 1));
+        assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(twoLongs, 20_000_000, 1, options));
         NpyStructuredDType mixed = dtype("[('a','|u1'),('b','>u2'),('c','<i4'),('d','>f8')]");
         long maxMixed = (budget - 8 - (4 * 8 + 8)) / 15;
-        assertEquals(maxMixed, NpyStructuredArray.checkedLength(mixed, maxMixed, 1));
-        assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(mixed, maxMixed + 1, 1));
+        assertEquals(maxMixed, NpyStructuredArray.checkedLength(mixed, maxMixed, 1, options));
+        assertThrows(IOException.class, () -> NpyStructuredArray.checkedLength(mixed, maxMixed + 1, 1, options));
     }
 
     @Test
@@ -288,14 +289,16 @@ class NpyStructuredArrayTest {
             byte[] data = npy("[('a','<i8'),('b','>u8')]", shape, false, new byte[]{99});
             ProbeInput input = new ProbeInput(data);
             input.boundary = data.length - 1;
-            IOException error = assertThrows(IOException.class, () -> NpyReader.readStructured(input));
+            IOException error = assertThrows(IOException.class,
+                    () -> NpyReader.readStructured(input, new NpyReadOptions(false, 256L * 1024 * 1024)));
             assertNotNull(error.getMessage());
             assertEquals(input.boundary, input.position);
             assertFalse(input.closed);
         }
         byte[] tooLarge = npy("[('a','|u1'),('b','|u1')]", "(134217713,)", false, new byte[]{99});
         ProbeInput input = new ProbeInput(tooLarge);
-        try (NpyStructuredReader reader = NpyReader.openStructured(input)) {
+        try (NpyStructuredReader reader = NpyReader.openStructured(input,
+                new NpyReadOptions(false, 256L * 1024 * 1024))) {
             int calls = input.calls;
             assertThrows(IOException.class, () -> NpyStructuredArray.read(reader));
             assertNull(internal(reader, "values"));

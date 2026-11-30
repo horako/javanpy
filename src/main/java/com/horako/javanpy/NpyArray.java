@@ -19,10 +19,12 @@ import java.util.Objects;
  * no indices; empty arrays have no valid coordinates.</p>
  *
  * <p>Exports are independent copies in physical order, not necessarily logical
- * C order. Eager reads require backing content plus strides to fit an internal
- * 256 MiB budget. Strings also reserve conservative reference, object/content
+ * C order. Scalar eager reads have no aggregate allocation budget by default.
+ * A finite {@link NpyReadOptions#maxEagerAllocationBytes()} budget counts backing
+ * content plus strides. Strings also reserve conservative reference, object/content
  * and decode-workspace estimates. Existing metadata and caller-requested
- * exports are excluded. This does not guarantee available heap;
+ * exports are excluded. Array capacities and per-element string limits always
+ * apply. Neither unlimited loading nor a budget guarantees available heap;
  * {@link OutOfMemoryError} is not caught.</p>
  *
  * <p>Structured field projections have derived scalar headers and native-width
@@ -30,7 +32,6 @@ import java.util.Objects;
  * {@link NpyStructuredArray}, not independently per field.</p>
  */
 public final class NpyArray {
-    static final long MAX_ALLOCATION_BYTES = 256L * 1024 * 1024;
     private final NpyVersion version;
     private final NpyHeader header;
     private final NpyDType dtype;
@@ -60,7 +61,7 @@ public final class NpyArray {
 
     static NpyArray read(NpyVersion version, NpyHeader header, NpyDType dtype,
                          long count, NpyValueDecoder decoder, NpyReadOptions options) throws IOException {
-        int length = checkedLength(dtype, count, header.shape().size());
+        int length = checkedLength(dtype, count, header.shape().size(), options);
         long[] strides = new long[header.shape().size()];
         // Empty shapes can have arbitrarily large dimensions; no stride is needed.
         if (count != 0) {
@@ -122,43 +123,67 @@ public final class NpyArray {
     }
 
     static int checkedLength(NpyDType dtype, long count, int rank) throws IOException {
+        return checkedLength(dtype, count, rank, NpyReadOptions.DEFAULT);
+    }
+
+    static int checkedLength(NpyDType dtype, long count, int rank, NpyReadOptions options) throws IOException {
         if (count < 0 || count > Integer.MAX_VALUE || rank < 0) {
-            throw allocationLimit();
+            throw new IOException("Eager array exceeds Java backing-storage capacity or has an invalid rank");
         }
-        long available = MAX_ALLOCATION_BYTES - (long) rank * Long.BYTES;
-        long bytesPerElement = switch (dtype.kind()) {
-            case SIGNED_INTEGER, UNSIGNED_INTEGER -> Long.BYTES;
-            case FLOAT -> dtype.itemWidthBytes();
-            case BOOLEAN -> 1;
-            case BYTE_STRING, UNICODE -> 0;
-        };
-        if (dtype.kind() == NpyDType.Kind.BYTE_STRING || dtype.kind() == NpyDType.Kind.UNICODE) {
-            // Reserve array/scratch overhead even for empty arrays, but no element workspace.
-            available -= NpyStringDecoder.EAGER_ARRAY_BYTES;
-            if (count != 0) {
-                long width = dtype.itemWidthBytes();
-                try {
-                    NpyStringDecoder.validateWidth(dtype, count);
-                } catch (IllegalArgumentException exception) {
-                    throw new IOException(exception.getMessage(), exception);
-                }
-                bytesPerElement = width;
-                if (dtype.kind() == NpyDType.Kind.UNICODE) {
-                    NpyStringDecoder.checkedStringLength(width / Integer.BYTES * 2);
-                    bytesPerElement += NpyStringDecoder.EAGER_UNICODE_VALUE_BYTES;
-                    // Bound builder growth/inflation, copying, and the chunk buffer.
-                    available -= NpyStringDecoder.unicodeWorkspaceBytes(width);
-                }
-            }
+        long width = dtype.itemWidthBytes();
+        if (count != 0 && width > Long.MAX_VALUE / count) {
+            throw new IOException("NPY payload size exceeds the supported long range");
         }
-        if (available < 0 || (bytesPerElement != 0 && count > available / bytesPerElement)) {
-            throw allocationLimit();
+        try {
+            NpyStringDecoder.validateWidth(dtype, count);
+        } catch (IllegalArgumentException exception) {
+            throw new IOException(exception.getMessage(), exception);
+        }
+        if (dtype.kind() == NpyDType.Kind.BYTE_STRING && count != 0
+                && width > Integer.MAX_VALUE / count) {
+            throw new IOException("Eager byte-string array exceeds flat Java backing-storage capacity");
+        }
+        if (dtype.kind() == NpyDType.Kind.UNICODE && count != 0) {
+            NpyStringDecoder.checkedStringLength(width / Integer.BYTES * 2);
+        }
+
+        if (options.maxEagerAllocationBytes() != Long.MAX_VALUE) {
+            checkAllocationBudget(dtype, count, rank, options.maxEagerAllocationBytes());
         }
         return (int) count;
     }
 
-    private static IOException allocationLimit() {
-        return new IOException("Eager array exceeds Java backing-storage or 256 MiB allocation limit");
+    private static void checkAllocationBudget(NpyDType dtype, long count, int rank, long budget)
+            throws IOException {
+        try {
+            long fixed = Math.multiplyExact((long) rank, Long.BYTES);
+            long bytesPerElement = switch (dtype.kind()) {
+                case SIGNED_INTEGER, UNSIGNED_INTEGER -> Long.BYTES;
+                case FLOAT -> dtype.itemWidthBytes();
+                case BOOLEAN -> 1;
+                case BYTE_STRING, UNICODE -> 0;
+            };
+            if (dtype.kind() == NpyDType.Kind.BYTE_STRING || dtype.kind() == NpyDType.Kind.UNICODE) {
+                // Reserve array/scratch overhead even for empty arrays, but no element workspace.
+                fixed = Math.addExact(fixed, NpyStringDecoder.EAGER_ARRAY_BYTES);
+                if (count != 0) {
+                    long width = dtype.itemWidthBytes();
+                    bytesPerElement = width;
+                    if (dtype.kind() == NpyDType.Kind.UNICODE) {
+                        bytesPerElement = Math.addExact(bytesPerElement, NpyStringDecoder.EAGER_UNICODE_VALUE_BYTES);
+                        // Bound builder growth/inflation, copying, and the chunk buffer.
+                        fixed = Math.addExact(fixed, NpyStringDecoder.unicodeWorkspaceBytes(width));
+                    }
+                }
+            }
+            long total = Math.addExact(fixed, Math.multiplyExact(count, bytesPerElement));
+            if (total > budget) {
+                throw new IOException("Estimated eager allocation of " + total
+                        + " bytes exceeds configured limit of " + budget + " bytes");
+            }
+        } catch (ArithmeticException exception) {
+            throw new IOException("Eager allocation size exceeds the supported long range", exception);
+        }
     }
 
     /** Returns the NPY format version. */

@@ -56,6 +56,7 @@ public final class NpyReader implements AutoCloseable {
     /**
      * Opens a reader without taking ownership of the supplied stream.
      * Initialization consumes the header but not the payload.
+     * Eager allocation budgets are ignored; string padding options still apply.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if the input is truncated, invalid, unsupported, or cannot be read
@@ -74,6 +75,7 @@ public final class NpyReader implements AutoCloseable {
     /**
      * Opens a reader that owns the stream opened for the path. If initialization
      * fails, the opened stream is closed.
+     * Eager allocation budgets are ignored; string padding options still apply.
      *
      * @throws NullPointerException if path or options is null
      * @throws IOException if the input is truncated, invalid, unsupported, or cannot be read
@@ -97,7 +99,7 @@ public final class NpyReader implements AutoCloseable {
 
     /**
      * Opens a rank-one numeric/string structured reader without consuming payload
-     * bytes. Options control S field padding and have no effect on numeric or U fields.
+     * bytes. Options control S field padding; eager allocation budgets are ignored.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
@@ -115,7 +117,7 @@ public final class NpyReader implements AutoCloseable {
 
     /**
      * Opens a rank-one numeric/string structured reader, closing the owned stream
-     * if initialization fails. Options control S field padding.
+     * if initialization fails. Options control S field padding; eager budgets are ignored.
      *
      * @throws NullPointerException if path or options is null
      * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
@@ -138,9 +140,10 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Eagerly reads numeric/S/U structured columns within one aggregate 256 MiB budget.
-     * The caller's stream remains open on success and failure. Options control S
-     * padding and have no effect on numeric or U fields.
+     * Eagerly reads numeric/S/U structured columns. A finite allocation budget is
+     * checked collectively before backing allocation or payload reads; the default
+     * has no aggregate limit and may exhaust the Java heap. Options also control S
+     * padding. The caller's stream remains open on success and failure.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
@@ -158,7 +161,9 @@ public final class NpyReader implements AutoCloseable {
 
     /**
      * Eagerly reads numeric/S/U structured columns, closing the owned stream on success
-     * or failure. Options control S padding and have no effect on numeric or U fields.
+     * or failure. Options control S padding and an optional aggregate eager allocation
+     * budget across all columns. The default has no aggregate limit and may exhaust
+     * the Java heap.
      *
      * @throws NullPointerException if path or options is null
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
@@ -225,7 +230,9 @@ public final class NpyReader implements AutoCloseable {
 
     /**
      * Reads a complete supported array without closing the supplied stream.
-     * Options fix byte-string padding behavior for the returned array.
+     * Options fix byte-string padding behavior for the returned array and an
+     * optional conservative eager allocation budget, checked before backing
+     * allocation or payload reads. The default has no aggregate budget.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
@@ -250,7 +257,9 @@ public final class NpyReader implements AutoCloseable {
 
     /**
      * Reads a complete supported array, closing the internally opened stream
-     * on success or failure. Options fix byte-string padding behavior.
+     * on success or failure. Options fix byte-string padding behavior and an
+     * optional conservative eager allocation budget. The default has no
+     * aggregate budget and may exhaust the Java heap.
      *
      * @throws NullPointerException if path or options is null
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits

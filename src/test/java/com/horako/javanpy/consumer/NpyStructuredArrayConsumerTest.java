@@ -52,6 +52,15 @@ class NpyStructuredArrayConsumerTest {
         try (InputStream input = fixture()) {
             assertEquals(1, NpyReader.readStructured(input, new NpyReadOptions(true)).field("fp").getDouble(2000));
         }
+        NpyReadOptions budget = NpyReadOptions.builder().preserveStringPadding(true)
+                .maxEagerAllocationBytes(32_048).build();
+        NpyStructuredArray limited = NpyReader.readStructured(path, budget);
+        assertEquals(0.25, limited.getRecord(1000).getDouble("fp"));
+        try (InputStream input = fixture()) {
+            assertEquals(1, NpyReader.readStructured(input, budget).field("xp").getDouble(2000));
+        }
+        NpyReadOptions insufficient = new NpyReadOptions(true, 32_047);
+        assertThrows(IOException.class, () -> NpyReader.readStructured(path, insufficient));
     }
 
     private static InputStream fixture() {

@@ -282,20 +282,21 @@ class NpyStringArrayTest {
     @Test
     void stringAllocationBoundariesIncludeStorageReferencesObjectsAndWorkspace() throws IOException {
         long budget = 256L * 1024 * 1024;
+        NpyReadOptions options = new NpyReadOptions(false, budget);
         for (int rank : List.of(0, 1, 7)) {
             long available = budget - rank * 8L - 64;
             for (int width : List.of(1, 4, 1024, 16 * 1024 * 1024)) {
                 NpyDType bytes = NpyDType.parse("|S" + width);
                 long maximum = available / width;
-                assertEquals(maximum, NpyArray.checkedLength(bytes, maximum, rank));
-                assertThrows(IOException.class, () -> NpyArray.checkedLength(bytes, maximum + 1, rank));
+                assertEquals(maximum, NpyArray.checkedLength(bytes, maximum, rank, options));
+                assertThrows(IOException.class, () -> NpyArray.checkedLength(bytes, maximum + 1, rank, options));
             }
             for (int slots : List.of(0, 1, 1024, 4 * 1024 * 1024)) {
                 NpyDType unicode = NpyDType.parse("<U" + slots);
                 long width = slots * 4L;
                 long maximum = (available - 4 * width - 16 * 1024 - 256) / (104 + width);
-                assertEquals(maximum, NpyArray.checkedLength(unicode, maximum, rank));
-                assertThrows(IOException.class, () -> NpyArray.checkedLength(unicode, maximum + 1, rank));
+                assertEquals(maximum, NpyArray.checkedLength(unicode, maximum, rank, options));
+                assertThrows(IOException.class, () -> NpyArray.checkedLength(unicode, maximum + 1, rank, options));
             }
         }
         assertEquals(Integer.MAX_VALUE, NpyArray.checkedLength(NpyDType.parse("|S0"), Integer.MAX_VALUE, 1));
@@ -318,7 +319,8 @@ class NpyStringArrayTest {
         assertRejected("|S0", "(2147483648,)");
         assertRejected("<U2", "(1152921504606846976,)");
         assertRejected("|S1", "(9223372036854775807, 2)");
-        assertThrows(IOException.class, () -> NpyArray.checkedLength(NpyDType.parse("<U0"), 0, Integer.MAX_VALUE));
+        assertThrows(IOException.class, () -> NpyArray.checkedLength(NpyDType.parse("<U0"), 0, Integer.MAX_VALUE,
+                new NpyReadOptions(false, 256L * 1024 * 1024)));
     }
 
     @Test
@@ -413,7 +415,8 @@ class NpyStringArrayTest {
 
     private static void assertRejected(String descriptor, String shape) throws IOException {
         ProbeInput input = new ProbeInput(npy(descriptor, shape, new byte[]{99}));
-        IOException error = assertThrows(IOException.class, () -> NpyReader.read(input));
+        IOException error = assertThrows(IOException.class,
+                () -> NpyReader.read(input, new NpyReadOptions(false, 256L * 1024 * 1024)));
         assertNotNull(error.getMessage());
         assertEquals(input.data.length - 1, input.position);
         assertEquals(0, input.closeCalls);

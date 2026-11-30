@@ -57,15 +57,61 @@ try (NpyReader reader = NpyReader.open(path, new NpyReadOptions(true))) {
 }
 ```
 
-`NpyReadOptions` is an immutable configuration object. Its smallest practical public API is:
+`NpyReadOptions` is an immutable record:
 
 ```java
-public record NpyReadOptions(boolean preserveStringPadding) {
-    public static final NpyReadOptions DEFAULT = new NpyReadOptions(false);
+public record NpyReadOptions(boolean preserveStringPadding, long maxEagerAllocationBytes) {
+    // Validated canonical constructor, legacy boolean constructor, DEFAULT and builder.
 }
 ```
 
-The no-options `NpyReader.open(...)` and `NpyReader.read(...)` methods use
+The existing `NpyReadOptions(boolean)` constructor selects an unlimited budget.
+`DEFAULT` and `preserveStringPadding()` remain available. The builder starts
+with padding stripped and `maxEagerAllocationBytes == Long.MAX_VALUE`, with
+fluent `preserveStringPadding(boolean)`, `maxEagerAllocationBytes(long)` and
+`build()` methods. Each build produces an immutable value independent of later
+builder changes.
+
+### Configurable eager budgets: Issue #25
+
+Scalar eager `read(...)` and structured eager `readStructured(...)` use an
+inclusive, nonnegative `maxEagerAllocationBytes`. Negative values are rejected by both the canonical
+constructor and builder setter. Zero is a literal zero-byte allowance, while
+`Long.MAX_VALUE` means unlimited. The same options can be reused: a finite limit
+applies independently to each eager read. It does not constrain subsequent
+exports/conversions or streaming `open(...)`/`openStructured(...)`.
+
+Unlimited eager loading does not calculate or enforce an aggregate
+allocation estimate, so aggregate-estimate overflow alone cannot reject it.
+Finite mode retains the conservative formulas below with checked aggregate
+arithmetic; estimate overflow and budget excess raise explanatory `IOException`
+before backing/stride allocation or payload consumption.
+
+Both modes independently validate count/rank, checked shape and serialized
+payload arithmetic, Java backing-array capacities (including the flat S byte
+product), encoded string width and decoded Unicode size. Empty arrays skip
+unused per-element arithmetic and workspace. Unlimited loading can exhaust the
+heap; finite estimates are not heap guarantees either. Recommend explicit budgets
+for untrusted input, and do not recover from `OutOfMemoryError`.
+
+Structured preflight obtains the immutable options from its reader. Independent
+rank/count, serialized payload, field width, Unicode decoded-size and flat S
+backing-capacity validation runs in both modes. Only finite mode enters the
+checked conservative aggregate estimator. One budget covers all columns and
+shared decoder workspace, preserving both the numeric-only and mixed formulas
+below. A valid payload whose conservative aggregate estimate overflows `long`
+is not rejected in unlimited mode solely for that estimate.
+Field projections use the parent's collective preflight, not
+independent scalar budgets.
+
+The legacy constructor, accessor and `DEFAULT` retain their binary signatures.
+The record remains a `Record`; equality includes both components. The additional
+component changes reflection, generated `toString()`/hash values and source
+record-pattern arity. One-component patterns require source updates on
+recompilation. A test compiles a caller against the original one-component
+record and links the resulting bytecode to the current implementation.
+
+The no-options scalar and structured `NpyReader` factories use
 `NpyReadOptions.DEFAULT`. Options-aware overloads accept `NpyReadOptions` for
 both `InputStream` and `Path` variants. Options remain fixed for the reader's
 lifetime; `readBytes()` takes no padding-related boolean parameter.
@@ -105,18 +151,18 @@ rank throws `IllegalArgumentException`, and coordinates outside an axis throw
 valid coordinates. These errors cannot mutate the array.
 
 Scalar eager preflight checks precede backing/stride allocation and payload reads.
-An internal 256 MiB budget counts primitive backing content plus `rank * 8` stride bytes:
+A configured finite scalar budget counts primitive backing content plus `rank * 8` stride bytes:
 eight bytes per integer (even int8), four per float32, eight per float64, one
 per boolean. Existing parsed metadata, JVM object/array overhead and
 caller-requested exports are excluded. Checked counts must also fit a Java
 array length. Budget or capacity failures raise explanatory `IOException`;
-`OutOfMemoryError` is not caught. This is a fixed internal limit, not a new
-read option. Boundary tests exercise preflight without maximum-sized allocations.
+`OutOfMemoryError` is not recovered from. The default has no aggregate budget.
+Boundary tests exercise preflight without maximum-sized allocations.
 
 Nonempty strides are products of preceding dimensions for Fortran order and
 following dimensions for C order. The physical offset is the sum of each
-coordinate times its stride. Checked shape products and the eager allocation
-limit ensure all valid offsets fit. Empty arrays use unused zero strides,
+coordinate times its stride. Checked shape products and Java backing-storage
+capacity ensure all valid offsets fit. Empty arrays use unused zero strides,
 avoiding overflow for huge dimensions alongside a zero dimension.
 
 Scalar eager reads use `NpyValueDecoder` without a second binary decoder. Neither
@@ -159,7 +205,7 @@ strides, support scalars and zero-width strings, and retain exact payload
 boundaries. Empty arrays can retain arbitrarily wide validated descriptors
 without element workspace or value allocation.
 
-String preflight includes eight bytes per stride, plus these conservative
+Finite-budget string preflight includes eight bytes per stride, plus these conservative
 allocation estimates, checked before allocating backing/strides or reading payload:
 
 | Component | Estimated bytes |
@@ -502,9 +548,9 @@ original direct-access/clone path. Raw/exact uint64 behavior is unchanged.
 Exports always allocate defensive copies, widening small native integer columns
 into the existing public `long[]` export representation.
 
-Eager preflight validates rank, count, serialized payload arithmetic, Java array
-capacity and one aggregate budget before allocating columns or consuming payload.
-The fixed 256 MiB limit counts:
+Eager preflight always validates rank, count, serialized payload arithmetic and
+Java array capacity before allocating columns or consuming payload. A configured
+finite aggregate budget additionally counts:
 
 ```text
 count * sum(native field widths) + 8 * rank
@@ -515,7 +561,8 @@ The last term reserves reusable primitive record slots and byte scratch.
 Empty arrays allocate neither. Strides are counted once. Padding contributes
 to checked serialized payload length, not column content. Parsed/derived metadata,
 JVM object/array overhead and requested exports/snapshots remain excluded.
-Limits cannot guarantee available heap; `OutOfMemoryError` is not recovered from.
+The default is unlimited and skips aggregate estimation. Neither mode guarantees
+available heap; `OutOfMemoryError` is not recovered from.
 No independent per-column budget checks replace the aggregate check.
 
 `readStructured(InputStream, ...)` closes only its non-owning reader, never the
@@ -705,8 +752,9 @@ Value support remains rank-one; all existing unsupported field kinds remain reje
 
 Define `N` as record count, `F` as total named field count, `r` as rank (one),
 `s`/`u` as counts of S/U fields, `S` as the sum of S encoded widths, and `W` as
-the largest U encoded width (zero when absent). Before payload reads or column
-allocation, checked arithmetic enforces this single total at or below 256 MiB:
+the largest U encoded width (zero when absent). For a finite eager budget, before
+payload reads or column allocation, checked arithmetic enforces this single total
+at or below `NpyReadOptions.maxEagerAllocationBytes()`:
 
 ```text
 D = sum(numeric native widths) + S + sum_U(encodedWidth + 104)
@@ -733,9 +781,13 @@ For `N == 0`, `N*D` is zero without computing per-element widths/content/workspa
 only shared strides and 64 bytes per string field are reserved. Zero-width S-only
 records have zero per-record content cost, without division by zero. Every column
 length must fit a Java array, including each flat S product `N * encodedWidth`.
-Serialized payload products and aggregate additions/multiplications are checked;
-arithmetic/capacity/budget failures raise explanatory `IOException` before payload
-consumption. There are no independent per-field budgets.
+Serialized payload products are always checked. Independent rank/count, field
+layout/padding, per-element string width, Unicode decoded-size and backing-array
+capacity checks also run when unlimited. Aggregate additions/multiplications run
+only in finite mode; unlimited mode skips the estimate entirely, so aggregate
+overflow alone cannot reject an otherwise valid load. Arithmetic/capacity/budget
+failures raise explanatory `IOException` before payload consumption. There are
+no independent per-field budgets.
 
 Padding contributes to checked serialized length, not retained columns.
 Parsed/derived metadata, unreserved JVM object/array overhead and caller-requested
