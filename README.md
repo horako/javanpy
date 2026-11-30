@@ -71,8 +71,9 @@ validation. Null indices throw `NullPointerException`, wrong rank throws
 
 Scalar eager integers use private `long[]` storage; floats and booleans use `float[]`,
 `double[]` and `boolean[]`. Before allocating backing storage or reading payload,
-eager reads enforce an internal **256 MiB** budget for backing-array content
-plus eight bytes per stride (one per dimension). Booleans count as one byte,
+scalar eager reads enforce an optional budget for backing-array content
+plus eight bytes per stride (one per dimension). The default is **unlimited**.
+Booleans count as one byte,
 float32 as four, and float64 and all integers as eight bytes per element.
 For numeric/boolean arrays the budget excludes JVM object/array overhead.
 Already parsed headers and caller-requested export copies are excluded for all
@@ -81,6 +82,38 @@ Oversized arrays raise `IOException`; streaming remains
 available for larger datasets. These limits do not guarantee sufficient heap,
 and `OutOfMemoryError` is not caught. Truncation raises `EOFException`, original
 I/O failures propagate unchanged, and no partially populated array is returned.
+
+### Eager allocation budgets
+
+```java
+NpyReadOptions options = NpyReadOptions.builder()
+        .preserveStringPadding(true)
+        .maxEagerAllocationBytes(512L * 1024 * 1024)
+        .build();
+NpyArray array = NpyReader.read(path, options);
+NpyStructuredArray records = NpyReader.readStructured(structuredPath, options);
+```
+
+`NpyReadOptions.DEFAULT`, `new NpyReadOptions(boolean)` and builder defaults
+select `Long.MAX_VALUE`, meaning no library-defined aggregate eager allocation
+limit for either scalar or structured arrays. The canonical
+constructor also accepts `(boolean preserveStringPadding, long maxEagerAllocationBytes)`.
+Negative budgets are rejected with `IllegalArgumentException`; zero is a literal
+zero-byte allowance. A finite budget is inclusive and applies independently to
+each read, not cumulatively across reads. Structured eager loading uses one
+aggregate budget across the complete array, not separate budgets per field.
+Streaming `open(...)` and `openStructured(...)` ignore this setting while still
+honoring `preserveStringPadding`.
+
+Finite budgets use conservative checked estimates and reject insufficient limits
+before backing allocation or payload reads. Unlimited mode skips aggregate
+estimation, including aggregate-estimate overflow checks, but never skips shape,
+payload, array-capacity or per-string validation. Unlimited loading may exhaust
+the Java heap; use an explicit budget when processing untrusted input. Neither
+mode guarantees available heap. Parsed/derived metadata, unreserved JVM overhead,
+caller-requested exports, snapshots and accessor conversions are not budgeted.
+Prefer streaming for inputs that need not be materialized, particularly untrusted
+or large datasets.
 
 ### Eager strings
 
@@ -118,8 +151,8 @@ wider than the nonempty per-element limit. The existing 16 MiB encoded-element
 and 16 Mi UTF-16 decoded-value limits still apply. Charset expansion is checked
 conservatively against the declared width, even if trimming would make it fit.
 
-String loads preflight the same **256 MiB** budget before backing allocation or
-payload reads. In addition to eight bytes per stride, `S` counts its complete
+When a finite scalar eager budget is configured, string loads preflight it before
+backing allocation or payload reads. In addition to eight bytes per stride, `S` counts its complete
 flat byte storage. `U` counts eight bytes per reference plus 96 bytes of
 object/backing overhead and the declared encoded width per element (a bound on
 worst-case UTF-16 content). Both reserve 64 bytes for backing-array/decoder
@@ -434,8 +467,10 @@ reusable complete-record numeric/string staging, which is scattered into final c
 after all fields and trailing padding succeed. Exports and requested snapshots
 perform no input I/O and cannot mutate the parent or its columns.
 
-Before any column allocation or payload read, one **aggregate 256 MiB budget**
-is checked across all columns:
+By default, structured eager loading has no aggregate allocation limit. When a
+finite `maxEagerAllocationBytes` is configured, checked arithmetic enforces the
+following conservative estimate at or below that budget before any column
+allocation or payload read:
 
 ```text
 8*r + 64*(s+u) + N*D
@@ -456,14 +491,19 @@ Strides are shared and counted once. Nonempty reader workspace includes numeric
 slots/scratch, field-indexed S/U references, reusable S buffers and one peak U
 decode workspace; immutable U values are reused directly in their columns.
 For empty arrays `N*D` is zero without evaluating element-width arithmetic, and
-no record workspace is allocated. Numeric-only thresholds are unchanged.
+no record workspace is allocated. Numeric-only accounting uses native column
+widths and the same shared-stride/decoder-workspace terms.
 
 Serialized padding affects checked payload length and must be consumed, but is
 not retained in columns. Parsed/derived metadata, unreserved JVM object/array
 overhead, caller-requested exports, snapshots and charset conversions are excluded.
-Checked arithmetic, each Java array capacity and rank limits are enforced before
-loading. Allocation-limit failures raise explanatory `IOException`s; no partially
-populated array is returned. Conservative estimates may reject data whose actual
+Unlimited mode skips this aggregate estimate entirely, including aggregate
+overflow checks. In both modes, serialized payload arithmetic, each Java array
+capacity (including every flat S backing array), rank-one value restrictions,
+field offsets/padding and per-element encoded/decoded string limits remain
+validated independently before loading. Allocation-limit failures raise
+explanatory `IOException`s; no partially populated array is returned.
+Conservative estimates may reject data whose actual
 strings would fit; they do not guarantee sufficient heap. `OutOfMemoryError` is
 not recovered from.
 

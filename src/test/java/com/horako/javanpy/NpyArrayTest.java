@@ -278,19 +278,20 @@ class NpyArrayTest {
 
     @Test
     void allocationValidationAccountsForRepresentationAndStridesWithoutAllocating() throws IOException {
-        long budget = NpyArray.MAX_ALLOCATION_BYTES;
+        long budget = 256L * 1024 * 1024;
+        NpyReadOptions options = new NpyReadOptions(false, budget);
         assertEquals(268435456L, budget);
         for (String descriptor : List.of("|i1", "<i8", "|u1", "<u8", "<f4", ">f8", "|b1")) {
             NpyDType dtype = NpyDType.parse(descriptor);
             int width = descriptor.contains("f4") ? 4 : descriptor.contains("b1") ? 1 : 8;
             for (int rank : List.of(0, 1, 7)) {
                 long maximum = (budget - (long) rank * 8) / width;
-                assertEquals(maximum, NpyArray.checkedLength(dtype, maximum, rank));
-                assertThrows(IOException.class, () -> NpyArray.checkedLength(dtype, maximum + 1, rank));
+                assertEquals(maximum, NpyArray.checkedLength(dtype, maximum, rank, options));
+                assertThrows(IOException.class, () -> NpyArray.checkedLength(dtype, maximum + 1, rank, options));
             }
             assertThrows(IOException.class, () -> NpyArray.checkedLength(dtype, Long.MAX_VALUE, 1));
             assertThrows(IOException.class, () -> NpyArray.checkedLength(dtype, 1L + Integer.MAX_VALUE, 0));
-            assertThrows(IOException.class, () -> NpyArray.checkedLength(dtype, 0, Integer.MAX_VALUE));
+            assertThrows(IOException.class, () -> NpyArray.checkedLength(dtype, 0, Integer.MAX_VALUE, options));
         }
     }
 
@@ -370,7 +371,7 @@ class NpyArrayTest {
         assertEquals(7, NpyReader.read(path, new NpyReadOptions(true)).getLong());
         for (byte[] data : List.of(npy("|i1", "()", false, new byte[]{7}),
                 npy("|i1", "()", false, new byte[0]), npy("|O", "(0,)", false, new byte[0]),
-                npy("|i1", "(33554432,)", false, new byte[0]), new byte[]{1})) {
+                npy("|i1", "(2147483648,)", false, new byte[0]), new byte[]{1})) {
             ProbeInput input = new ProbeInput(data);
             if (data.length > 1 && data[data.length - 1] == 7) {
                 assertEquals(7, NpyReader.read(TrackingPath.forInput(input)).getLong());
@@ -500,7 +501,8 @@ class NpyArrayTest {
 
     private static void assertRejectedAtPayload(String descriptor, String shape) throws IOException {
         ProbeInput input = new ProbeInput(npy(descriptor, shape, false, new byte[]{99}));
-        IOException failure = assertThrows(IOException.class, () -> NpyReader.read(input), descriptor + shape);
+        IOException failure = assertThrows(IOException.class,
+                () -> NpyReader.read(input, new NpyReadOptions(false, 256L * 1024 * 1024)), descriptor + shape);
         assertNotNull(failure.getMessage());
         assertEquals(input.data.length - 1, input.position);
         assertEquals(0, input.closeCalls);
