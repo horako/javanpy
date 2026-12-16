@@ -5,6 +5,7 @@ import java.math.BigInteger;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -13,18 +14,24 @@ import java.util.Objects;
  * normalization. Snapshots remain usable after the reader advances, fails or closes.
  */
 public final class NpyRecord {
+    private static final long[] SCALAR_STRIDES = new long[0];
+    private final NpyVersion version;
     private final NpyStructuredDType dtype;
     private final long[] bits;
     private final byte[][] byteValues;
     private final String[] stringValues;
     private final NpyReadOptions options;
+    private final NpyArray[] subarrays;
+    private NpyArray[] scalarProjections;
 
     NpyRecord(NpyStructuredDType dtype, long[] bits) {
-        this(dtype, bits, null, null, NpyReadOptions.DEFAULT);
+        this(NpyVersion.V1_0, dtype, bits, null, null, NpyReadOptions.DEFAULT, null);
     }
 
-    NpyRecord(NpyStructuredDType dtype, long[] bits, byte[][] byteValues,
-              String[] stringValues, NpyReadOptions options) {
+    /** Takes ownership of the completed subarray projection slots, if present. */
+    NpyRecord(NpyVersion version, NpyStructuredDType dtype, long[] bits, byte[][] byteValues,
+              String[] stringValues, NpyReadOptions options, NpyArray[] subarrays) {
+        this.version = version;
         this.dtype = Objects.requireNonNull(dtype, "dtype");
         if (bits.length != dtype.fields().size()) {
             throw new IllegalArgumentException("Record slot count must match the structured dtype");
@@ -40,11 +47,46 @@ public final class NpyRecord {
             }
         }
         this.stringValues = stringValues == null ? null : stringValues.clone();
+        this.subarrays = subarrays;
     }
 
     /** Returns the immutable structured dtype of this record. */
     public NpyStructuredDType dtype() {
         return dtype;
+    }
+
+    /**
+     * Returns the cached immutable projection of a field, without stream I/O.
+     * A subarray uses its own dimensions and C order; a scalar has rank zero
+     * and one element (use array getters with no indices).
+     *
+     * @throws NullPointerException if name is null
+     * @throws IllegalArgumentException if the field is unknown
+     */
+    public NpyArray field(String name) {
+        int index = dtype.fieldIndex(name);
+        NpyStructuredField field = dtype.fields().get(index);
+        return field.isSubarray() ? subarrays[index] : scalarProjection(index, field.dtype());
+    }
+
+    private synchronized NpyArray scalarProjection(int index, NpyDType type) {
+        if (scalarProjections == null) {
+            scalarProjections = new NpyArray[bits.length];
+        }
+        if (scalarProjections[index] == null) {
+            Object storage = switch (type.kind()) {
+                case BYTE_STRING -> Arrays.copyOf(byteValues[index], Math.toIntExact(type.itemWidthBytes()));
+                case UNICODE -> new String[]{stringValues[index]};
+                default -> {
+                    Object numeric = NpyStructuredStorage.allocate(type, 1);
+                    NpyStructuredStorage.storeNumeric(numeric, 0, bits[index]);
+                    yield numeric;
+                }
+            };
+            scalarProjections[index] = NpyArray.fromOwnedColumn(version, type, List.of(),
+                    false, 1, SCALAR_STRIDES, storage, options);
+        }
+        return scalarProjections[index];
     }
 
     /**
@@ -55,7 +97,7 @@ public final class NpyRecord {
      */
     public long getLong(String fieldName) {
         int index = dtype.fieldIndex(fieldName);
-        NpyDType type = dtype.fields().get(index).dtype();
+        NpyDType type = scalarFieldType(index, fieldName);
         int width = (int) type.itemWidthBytes();
         if (type.kind() == NpyDType.Kind.SIGNED_INTEGER) {
             return NpyNumericDecoder.signedLong(bits[index], width);
@@ -155,7 +197,7 @@ public final class NpyRecord {
 
     private int stringFieldIndex(String name, NpyDType.Kind kind) {
         int index = dtype.fieldIndex(name);
-        if (dtype.fields().get(index).dtype().kind() != kind) {
+        if (scalarFieldType(index, name).kind() != kind) {
             throw incompatible(name);
         }
         return index;
@@ -163,11 +205,19 @@ public final class NpyRecord {
 
     private long fieldBits(String name, NpyDType.Kind kind, int width) {
         int index = dtype.fieldIndex(name);
-        NpyDType type = dtype.fields().get(index).dtype();
+        NpyDType type = scalarFieldType(index, name);
         if (type.kind() != kind || type.itemWidthBytes() != width) {
             throw incompatible(name);
         }
         return bits[index];
+    }
+
+    private NpyDType scalarFieldType(int index, String name) {
+        NpyStructuredField field = dtype.fields().get(index);
+        if (field.isSubarray()) {
+            throw incompatible(name);
+        }
+        return field.dtype();
     }
 
     private IllegalArgumentException incompatible(String name) {

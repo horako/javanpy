@@ -98,8 +98,9 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Opens a rank-one numeric/string structured reader without consuming payload
-     * bytes. Options control S field padding; eager allocation budgets are ignored.
+     * Opens a rank-one numeric/string structured reader, including fixed-size
+     * subarray fields, without consuming payload bytes. Options control S field
+     * padding; eager allocation budgets are ignored.
      *
      * @throws NullPointerException if input or options is null
      * @throws IOException if the input is invalid, unsupported, truncated or cannot be read
@@ -140,7 +141,8 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Eagerly reads numeric/S/U structured columns. A finite allocation budget is
+     * Eagerly reads numeric/S/U structured columns, including fixed-size
+     * subarrays. A finite allocation budget is
      * checked collectively before backing allocation or payload reads; the default
      * has no aggregate limit and may exhaust the Java heap. Options also control S
      * padding. The caller's stream remains open on success and failure.
@@ -149,7 +151,9 @@ public final class NpyReader implements AutoCloseable {
      * @throws IOException if reading fails or the array is unsupported or exceeds eager limits
      */
     public static NpyStructuredArray readStructured(InputStream input, NpyReadOptions options) throws IOException {
-        try (NpyStructuredReader reader = openStructured(input, options)) {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(options, "options");
+        try (NpyStructuredReader reader = NpyStructuredReader.initializeEager(input, options)) {
             return NpyStructuredArray.read(reader);
         }
     }

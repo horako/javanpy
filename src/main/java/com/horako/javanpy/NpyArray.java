@@ -51,12 +51,26 @@ public final class NpyArray {
         this.options = options;
     }
 
-    /** Takes exclusive ownership of a collectively preflighted column and immutable shared strides. */
+    /** Takes exclusive ownership of preflighted structured field storage; strides are shared read-only. */
     static NpyArray fromOwnedColumn(NpyVersion version, NpyDType dtype, List<Long> shape,
                                    boolean fortranOrder, long count, long[] strides, Object storage,
                                    NpyReadOptions options) {
         NpyHeader derivedHeader = new NpyHeader(dtype.descriptor(), fortranOrder, shape);
         return new NpyArray(version, derivedHeader, dtype, count, strides, storage, options);
+    }
+
+    /** Copies one contiguous row of a C-order structured subarray column. */
+    NpyArray copyStructuredSubarray(int row, int length, List<Long> shape) {
+        Object copy = NpyStructuredStorage.allocate(dtype, length);
+        int start = row * length;
+        int size = length;
+        if (dtype.kind() == NpyDType.Kind.BYTE_STRING) {
+            size = ((byte[]) copy).length;
+            start = row * size;
+        }
+        System.arraycopy(storage, start, copy, 0, size);
+        return fromOwnedColumn(version, dtype, shape, false, length,
+                Arrays.copyOfRange(strides, 1, strides.length), copy, options);
     }
 
     static NpyArray read(NpyVersion version, NpyHeader header, NpyDType dtype,
@@ -189,7 +203,7 @@ public final class NpyArray {
     /** Returns the NPY format version. */
     public NpyVersion version() { return version; }
 
-    /** Returns the parsed scalar header, or derived scalar metadata for a structured field column. */
+    /** Returns the parsed scalar header, or derived header metadata for a structured field. */
     public NpyHeader header() { return header; }
 
     /** Returns the validated dtype, preserving its original descriptor. */

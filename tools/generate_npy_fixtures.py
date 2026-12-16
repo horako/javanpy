@@ -209,6 +209,62 @@ def save_structured_string_fixtures() -> None:
         save_fixture(f"v{version}_string_columns.npy", columns, (version, 0), STRUCTURED_FIXTURE_DIR)
 
 
+def save_structured_subarray_fixtures() -> None:
+    STRUCTURED_FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
+    shows = np.zeros(2, dtype=[
+        ("show_id", "<i4"), ("content_id", "<U18"), ("embedding", "<f4", (128,)),
+    ])
+    shows["show_id"] = [7, 42]
+    shows["content_id"] = ["show-7", "show-42"]
+    shows["embedding"] = np.arange(256, dtype="<f4").reshape(2, 128)
+    profiles = np.zeros(2, dtype=[("profile_id", "<i8"), ("embedding", "<f4", (128,))])
+    profiles["profile_id"] = [123, 456]
+    profiles["embedding"] = -shows["embedding"]
+    channels = np.zeros(2, dtype=[
+        ("profile_id", "<i8"), ("channel_numbers", "<i4", (5,)), ("channel_scores", "<f4", (5,)),
+    ])
+    channels["profile_id"] = profiles["profile_id"]
+    channels["channel_numbers"] = np.arange(10, dtype="<i4").reshape(2, 5)
+    channels["channel_scores"] = channels["channel_numbers"] / 2
+
+    padded = np.zeros(2, dtype={
+        "names": ["matrix", "labels", "text_\u017e", "tag"],
+        "formats": [(">i2", (2, 3)), ("|S3", (2,)), (">U2", (2, 2)), "|u1"],
+        "offsets": [2, 16, 24, 56], "itemsize": 64,
+    })
+    padded.view("u1")[:] = 0xa5
+    padded["matrix"] = np.arange(12, dtype=">i2").reshape(2, 2, 3)
+    padded["labels"] = [[b"A", b"BC"], [b"DE", b"F"]]
+    padded["text_\u017e"] = [[["A", "\u017d"], ["\U0001f600", "BC"]], [["X", "Y"], ["Z", ""]]]
+    padded["tag"] = [1, 2]
+
+    shapes = np.zeros(2, dtype=[
+        ("empty_vector", ">i4", (0,)), ("empty_matrix", "<f4", (3, 0)),
+        ("zero_s", "|S0"), ("zero_u", "<U0"), ("scalar", "<i4", ()), ("singleton", "<i4", (1,)),
+    ])
+    zero_record = np.zeros(2, dtype=[("empty_s", "|S2", (0,)), ("empty_u", ">U3", (3, 0))])
+    numeric = np.zeros(1, dtype=[
+        ("i1", "|i1", (2,)), ("u1", "|u1", (2,)),
+        ("i2", "<i2", (2,)), ("u2", ">u2", (2,)),
+        ("i4", ">i4", (2,)), ("u4", "<u4", (2,)),
+        ("i8", "<i8", (2,)), ("u8", ">u8", (2,)),
+        ("f4le", "<f4", (2,)), ("f4be", ">f4", (2,)),
+        ("f8le", "<f8", (2,)), ("f8be", ">f8", (2,)),
+    ])
+    for width in (1, 2, 4, 8):
+        half_range = 1 << (width * 8 - 1)
+        numeric[f"i{width}"][0] = [-half_range, half_range - 1]
+        numeric[f"u{width}"][0] = [half_range, 2 * half_range - 1]
+    for field in ("f4le", "f4be", "f8le", "f8be"):
+        numeric[field][0] = [-0.0, 1.25]
+    for name, array, version in (
+        ("shows", shows, 1), ("profiles", profiles, 2), ("profiles_empty", profiles[:0], 2),
+        ("channels", channels, 3), ("padded", padded, 3), ("shapes", shapes, 1),
+        ("zero_record", zero_record, 2), ("numeric", numeric, 3),
+    ):
+        save_fixture(f"v{version}_subarray_{name}.npy", array, (version, 0), STRUCTURED_FIXTURE_DIR)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -262,6 +318,7 @@ def main() -> None:
         save_structured_fixtures()
         save_structured_streaming_fixtures()
         save_structured_string_fixtures()
+        save_structured_subarray_fixtures()
         print(f"Generated structured NPY fixtures with NumPy {np.__version__}")
         return
 
@@ -299,6 +356,7 @@ def main() -> None:
     save_structured_fixtures()
     save_structured_streaming_fixtures()
     save_structured_string_fixtures()
+    save_structured_subarray_fixtures()
 
     print(f"Generated NPY fixtures with NumPy {np.__version__}")
 
