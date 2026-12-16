@@ -10,7 +10,7 @@ Provide a Java 21 API for reading NumPy `.npy` arrays from non-seekable streams 
 - Explicit resource ownership and bounded streaming memory.
 - Compatibility with the existing `NpyFormat`, `NpyHeader`, and `NpyVersion` APIs.
 - Structured numeric and fixed-width string dtype inspection at any rank,
-  including fixed-size subarray fields; rank-one scalar-field record streaming
+  including fixed-size subarray fields; rank-one record streaming
   and eager native-width numeric,
   flat S and validated U field columns with immutable snapshots and serialized padding.
 
@@ -858,10 +858,8 @@ structured dtypes, structured booleans and objects/pickle remain unsupported.
 Outside quoted strings, the shared header parser recognizes only ASCII space,
 tab, form feed, line feed, and carriage return as structural whitespace.
 
-Stage 2 enables subarray values in `openStructured`; parents still must have
-rank one. `readStructured` continues to reject all subarray layouts before
-payload I/O, including empty parents and zero-element fields. Eager subarray
-values are deferred to Stage 3.
+Stage 2 enables subarray values in `openStructured` and Stage 3 adds
+`readStructured` support. Both value readers require rank-one parents.
 
 Streaming initialization checks record payload arithmetic and preflights each
 subarray's element count, flat `S` capacity, and applicable string width limit.
@@ -888,6 +886,36 @@ dtype/order and the `S` padding option, and uses `NpyArray`'s defensive exports.
 Ordinary scalars use the existing rank-zero `NpyArray` representation and are
 projected lazily. Scalar getters retain their original behavior and reject
 subarray fields rather than selecting the first element.
+
+Eager field projections append subarray dimensions to the parent shape.
+They use C-order strides even for a parent marked Fortran order; scalar
+columns keep the parent shape and flag.
+
+```java
+NpyStructuredArray profiles = NpyReader.readStructured(Path.of("profiles.npy"));
+NpyArray embeddings = profiles.field("embedding"); // (recordCount, 128)
+float firstComponent = embeddings.getFloat(0, 0);
+```
+
+Eager preflight checks total serialized payload width, expanded element counts,
+flat `S` byte lengths, and encoded/decoded string limits before allocating
+columns or reading payload. Zero dimensions short-circuit products, and an
+empty parent needs no element storage even for a large field shape. Eager
+decoding writes subarrays directly into their record's contiguous range in
+each native-width column, using the same field decoders as streaming. Scalar
+staging and padding handling are unchanged. No per-record objects are created
+during loading; an explicit `getRecord` copies only the requested row.
+
+The finite aggregate budget retains all scalar-only charges. For subarrays
+it adds the combined-shape strides and a per-field `int` length slot, plus
+column storage for `recordCount * fieldElementCount` values. Numeric and `S`
+elements are charged at native/encoded width, and `U` at encoded width plus
+104 bytes for the reference and object/content overhead beyond that width.
+The existing 64-byte reserve per string column still applies. There is no
+scalar `S`/`U` staging for subarrays. Peak Unicode workspace uses the largest
+element width that requires decoding, plus one reusable 8 KiB chunk if
+nonzero-width `U` subarray elements are present. No padding-sized workspace is
+allocated. Unlimited mode skips the aggregate estimate, not the capacity checks.
 
 ## Dtype compatibility
 

@@ -61,7 +61,20 @@ public record NpyStructuredField(String name, NpyDType dtype, long offsetBytes, 
         return checkedItemWidth(dtype, subarrayShape);
     }
 
+    long elementCount() {
+        return checkedElementCount(subarrayShape);
+    }
+
     private static long checkedItemWidth(NpyDType dtype, List<Long> shape) {
+        long count = checkedElementCount(shape);
+        try {
+            return Math.multiplyExact(count, dtype.itemWidthBytes());
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Structured field width exceeds the supported long range", exception);
+        }
+    }
+
+    private static long checkedElementCount(List<Long> shape) {
         if (shape.contains(0L)) {
             return 0;
         }
@@ -74,10 +87,6 @@ public record NpyStructuredField(String name, NpyDType dtype, long offsetBytes, 
             throw new IllegalArgumentException("Structured subarray element count exceeds the supported long range",
                     exception);
         }
-        try {
-            return Math.multiplyExact(count, dtype.itemWidthBytes());
-        } catch (ArithmeticException exception) {
-            throw new IllegalArgumentException("Structured field width exceeds the supported long range", exception);
-        }
+        return count;
     }
 }

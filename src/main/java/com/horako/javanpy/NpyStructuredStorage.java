@@ -2,6 +2,9 @@ package com.horako.javanpy;
 
 /** Native-width backing arrays shared by structured columns and record projections. */
 final class NpyStructuredStorage {
+    // Leave room for JVM array headers; this is a per-array capacity, not a byte budget.
+    static final int MAX_SUBARRAY_LENGTH = Integer.MAX_VALUE - 8;
+
     private NpyStructuredStorage() {
     }
 

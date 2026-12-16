@@ -19,6 +19,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NpyStructuredArrayConsumerTest {
     @Test
+    void subarrayColumnsAndSnapshotsAreUsableOutsideLibraryPackage() throws IOException {
+        try (InputStream input = getClass().getResourceAsStream(
+                "/com/horako/javanpy/npy-structured/v2_subarray_profiles.npy")) {
+            assertNotNull(input);
+            NpyStructuredArray profiles = NpyReader.readStructured(input);
+            NpyArray embeddings = profiles.field("embedding");
+            assertSame(embeddings, profiles.field("embedding"));
+            assertEquals(List.of(2L, 128L), embeddings.shape());
+            assertEquals(-255f, embeddings.getFloat(1, 127));
+            NpyRecord profile = profiles.getRecord(1);
+            assertEquals(456, profile.getLong("profile_id"));
+            assertEquals(List.of(128L), profile.field("embedding").shape());
+            assertEquals(-255f, profile.field("embedding").getFloat(127));
+        }
+    }
+
+    @Test
     void calibrationColumnsAndSnapshotsAreUsableOutsideLibraryPackage(@TempDir Path temp) throws IOException {
         Path path = temp.resolve("calibration.npy");
         try (InputStream input = fixture()) {

@@ -156,28 +156,277 @@ class NpyStructuredSubarrayTest {
             "v1_subarray_shows.npy", "v2_subarray_profiles_empty.npy", "v2_subarray_zero_record.npy",
             "v3_subarray_channels.npy", "v1_subarray_shapes.npy"
     })
-    void eagerFactoriesRejectBeforePayloadAndHonorOwnership(String name) throws IOException {
+    void eagerFactoriesConsumeExactlyOneArrayAndHonorOwnership(String name) throws IOException {
         byte[] bytes = fixture(name);
         for (boolean explicitOptions : List.of(false, true)) {
             for (boolean owned : List.of(false, true)) {
                 ProbeInput input = new ProbeInput(bytes);
-                IOException error = assertThrows(IOException.class, () -> {
-                    if (owned) {
-                        if (explicitOptions) {
-                            NpyReader.readStructured(TrackingPath.forInput(input), new NpyReadOptions(true));
-                        } else {
-                            NpyReader.readStructured(TrackingPath.forInput(input));
-                        }
-                    } else if (explicitOptions) {
-                        NpyReader.readStructured(input, new NpyReadOptions(true));
-                    } else {
-                        NpyReader.readStructured(input);
-                    }
-                });
-                assertTrue(error.getMessage().contains("Eager structured subarray value reading is not supported"));
-                assertEquals(input.headerEnd, input.position);
+                input.boundary = bytes.length;
+                NpyReadOptions options = new NpyReadOptions(true);
+                NpyStructuredArray eager = owned
+                        ? (explicitOptions ? NpyReader.readStructured(TrackingPath.forInput(input), options)
+                                : NpyReader.readStructured(TrackingPath.forInput(input)))
+                        : (explicitOptions ? NpyReader.readStructured(input, options)
+                                : NpyReader.readStructured(input));
+                assertEquals(bytes.length, input.position);
                 assertEquals(owned ? 1 : 0, input.closeCalls);
+                for (NpyStructuredField field : eager.dtype().fields()) {
+                    List<Long> shape = new ArrayList<>(eager.shape());
+                    shape.addAll(field.subarrayShape());
+                    assertEquals(shape, eager.field(field.name()).shape());
+                }
             }
+        }
+    }
+
+    @Test
+    void eagerlyLoadsAllThreeIssueLayoutsAndCopiesOnlyTheRequestedSnapshot() throws IOException {
+        NpyStructuredArray shows = eagerFixture("v1_subarray_shows.npy");
+        NpyArray embedding = shows.field("embedding");
+        assertSame(embedding, shows.field("embedding"));
+        assertEquals(List.of(2L, 128L), embedding.shape());
+        assertEquals("<f4", embedding.dtype().descriptor());
+        float[] flattened = embedding.toFloatArray();
+        for (int i = 0; i < flattened.length; i++) {
+            assertEquals((float) i, flattened[i]);
+        }
+        assertEquals(255f, embedding.getFloat(1, 127));
+        flattened[255] = -1;
+        assertEquals(255f, embedding.getFloat(1, 127));
+        assertEquals(42, shows.field("show_id").getLong(1));
+        assertEquals("show-42", shows.field("content_id").getString(1));
+        NpyRecord snapshot = shows.getRecord(1);
+        assertEquals(42, snapshot.getLong("show_id"));
+        assertEquals(List.of(128L), snapshot.field("embedding").shape());
+        assertEquals(255f, snapshot.field("embedding").getFloat(127));
+        assertNotSame(embedding, snapshot.field("embedding"));
+        assertSame(snapshot.field("embedding"), snapshot.field("embedding"));
+        assertThrows(IllegalArgumentException.class, () -> snapshot.getFloat("embedding"));
+        float[] snapshotExport = snapshot.field("embedding").toFloatArray();
+        snapshotExport[127] = -1;
+        assertEquals(255f, snapshot.field("embedding").getFloat(127));
+        assertEquals(255f, embedding.getFloat(1, 127));
+        assertEquals(255f, shows.getRecord(1).field("embedding").getFloat(127));
+
+        NpyStructuredArray profiles = eagerFixture("v2_subarray_profiles.npy");
+        assertEquals(456, profiles.field("profile_id").getLong(1));
+        assertEquals(-255f, profiles.field("embedding").getFloat(1, 127));
+        NpyStructuredArray channels = eagerFixture("v3_subarray_channels.npy");
+        assertEquals(List.of(2L, 5L), channels.field("channel_numbers").shape());
+        assertArrayEquals(new long[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+                channels.field("channel_numbers").toLongArray());
+        assertArrayEquals(new float[]{0, .5f, 1, 1.5f, 2, 2.5f, 3, 3.5f, 4, 4.5f},
+                channels.field("channel_scores").toFloatArray());
+    }
+
+    @Test
+    void eagerlyDecodesAllNumericWidthsAndByteOrders() throws IOException {
+        NpyStructuredArray eager = eagerFixture("v3_subarray_numeric.npy");
+        for (int width : new int[]{1, 2, 4, 8}) {
+            long high = 1L << (width * Byte.SIZE - 1);
+            assertArrayEquals(new long[]{-high, high - 1}, eager.field("i" + width).toLongArray());
+            if (width < 8) {
+                assertArrayEquals(new long[]{high, 2 * high - 1}, eager.field("u" + width).toLongArray());
+            }
+        }
+        NpyArray unsigned = eager.field("u8");
+        assertArrayEquals(new long[]{Long.MIN_VALUE, -1}, unsigned.toUnsignedLongBitsArray());
+        assertEquals(new BigInteger("18446744073709551615"), unsigned.getUnsignedLong(0, 1));
+        for (String order : List.of("le", "be")) {
+            assertArrayEquals(new float[]{-0f, 1.25f}, eager.field("f4" + order).toFloatArray());
+            assertArrayEquals(new double[]{-0d, 1.25}, eager.field("f8" + order).toDoubleArray());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void eagerlyDecodesPaddedMultidimensionalStringsWithAggregateBudget(boolean preserve) throws IOException {
+        byte[] bytes = fixture("v3_subarray_padded.npy");
+        // Parent/projected strides, length table, string arrays, scalar scratch/slots,
+        // maximum U workspace, reusable U chunk, and expanded storage for both records.
+        long budget = 8 + (24 + 16 + 24) + 4 * 4 + 2 * 64 + (8 + 4 * 8)
+                + (4 * 8 + 16 * 1024 + 256) + 8192
+                + 2 * (12 + 6 + 4 * (8 + 104) + 1);
+        ProbeInput tooSmall = new ProbeInput(bytes);
+        IOException limit = assertThrows(IOException.class,
+                () -> NpyReader.readStructured(tooSmall, new NpyReadOptions(preserve, budget - 1)));
+        assertTrue(limit.getMessage().contains("of " + budget + " bytes"));
+        assertEquals(tooSmall.headerEnd, tooSmall.position);
+        assertEquals(0, tooSmall.closeCalls);
+
+        ProbeInput input = new ProbeInput(bytes);
+        input.boundary = bytes.length;
+        NpyStructuredArray array = NpyReader.readStructured(TrackingPath.forInput(input),
+                new NpyReadOptions(preserve, budget));
+        assertEquals(bytes.length, input.position);
+        assertEquals(1, input.closeCalls);
+        NpyArray matrix = array.field("matrix");
+        assertEquals(List.of(2L, 2L, 3L), matrix.shape());
+        assertEquals(10, matrix.getLong(1, 1, 1));
+        assertEquals(2, array.dtype().field("matrix").offsetBytes());
+        assertEquals(64, array.dtype().itemWidthBytes());
+        NpyArray labels = array.field("labels");
+        byte[] expected = preserve ? new byte[]{'F', 0, 0} : new byte[]{'F'};
+        assertArrayEquals(expected, labels.getBytes(1, 1));
+        assertEquals(preserve ? "F\0\0" : "F", labels.getString(StandardCharsets.US_ASCII, 1, 1));
+        labels.toBytesArray()[3][0] = 'Z';
+        assertArrayEquals(expected, labels.getBytes(1, 1));
+        NpyArray text = array.field("text_\u017e");
+        assertArrayEquals(new String[]{"A", "\u017d", "\ud83d\ude00", "BC", "X", "Y", "Z", ""},
+                text.toStringArray());
+        text.toStringArray()[4] = "changed";
+        assertEquals("X", text.getString(1, 0, 0));
+        NpyRecord row = array.getRecord(1);
+        assertEquals(2, row.getLong("tag"));
+        NpyArray rowLabels = row.field("labels");
+        assertArrayEquals(expected, rowLabels.getBytes(1));
+        byte[][] exportedLabels = rowLabels.toBytesArray();
+        exportedLabels[0][0] = 'Z';
+        exportedLabels[1][0] = 'Z';
+        byte[] expectedFirst = preserve ? new byte[]{'D', 'E', 0} : new byte[]{'D', 'E'};
+        assertArrayEquals(expectedFirst, rowLabels.getBytes(0));
+        assertArrayEquals(expected, rowLabels.getBytes(1));
+        assertArrayEquals(expectedFirst, labels.getBytes(1, 0));
+        assertArrayEquals(expected, labels.getBytes(1, 1));
+        NpyArray nextRowLabels = array.getRecord(1).field("labels");
+        assertArrayEquals(expectedFirst, nextRowLabels.getBytes(0));
+        assertArrayEquals(expected, nextRowLabels.getBytes(1));
+        assertEquals("Z", row.field("text_\u017e").getString(1, 0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void eagerBudgetCountsScalarStringStagingAndSubarrayUnicodeWorkspaceOnlyForNonemptyParents(int count)
+            throws IOException {
+        String descriptor = "[('tag','|S3'),('marker','<U1'),('text','<U2',(2,))]";
+        byte[] payload = count == 0 ? new byte[0] : ByteBuffer.allocate(23).order(ByteOrder.LITTLE_ENDIAN)
+                .put(new byte[]{'A', 'B', 0}).putInt('M')
+                .putInt('X').putInt(0).putInt('Y').putInt('Z').array();
+        byte[] bytes = npy(descriptor, "(" + count + ",)", false, payload);
+        // Parent/projected strides, length table, and three string column reserves.
+        long fixed = 8 + 2 * 8 + 3 * 4 + 3 * 64;
+        // Scalar bit slots and scratch, S staging, U staging, peak U workspace, reusable U chunk.
+        long workspace = (3 * 8 + 8) + (3 * 8 + 3) + 3 * 8
+                + (4 * 8 + 16 * 1024 + 256) + 8192;
+        long perRecord = 3 + (4 + 104) + 2 * (8 + 104);
+        long budget = fixed + (count == 0 ? 0 : workspace + count * perRecord);
+
+        ProbeInput tooSmall = new ProbeInput(bytes);
+        IOException limit = assertThrows(IOException.class,
+                () -> NpyReader.readStructured(tooSmall, new NpyReadOptions(false, budget - 1)));
+        assertTrue(limit.getMessage().contains("of " + budget + " bytes"));
+        assertEquals(tooSmall.headerEnd, tooSmall.position);
+        assertEquals(tooSmall.headerEnd, tooSmall.reads);
+
+        for (boolean finite : List.of(true, false)) {
+            ProbeInput input = new ProbeInput(bytes);
+            input.boundary = bytes.length;
+            NpyStructuredArray array = finite
+                    ? NpyReader.readStructured(input, new NpyReadOptions(false, budget))
+                    : NpyReader.readStructured(input);
+            assertEquals(bytes.length, input.position);
+            assertEquals(bytes.length, input.reads);
+            assertEquals(List.of((long) count, 2L), array.field("text").shape());
+            if (count == 0) {
+                assertArrayEquals(new byte[0][], array.field("tag").toBytesArray());
+                assertArrayEquals(new String[0], array.field("marker").toStringArray());
+                assertArrayEquals(new String[0], array.field("text").toStringArray());
+            } else {
+                assertArrayEquals(new byte[]{'A', 'B'}, array.field("tag").getBytes(0));
+                assertEquals("M", array.field("marker").getString(0));
+                assertArrayEquals(new String[]{"X", "YZ"}, array.field("text").toStringArray());
+            }
+        }
+    }
+
+    @Test
+    void eagerEmptyAndZeroByteShapesAndFortranMetadata() throws IOException {
+        NpyStructuredArray empty = eagerFixture("v2_subarray_profiles_empty.npy");
+        assertEquals(List.of(0L, 128L), empty.field("embedding").shape());
+        assertArrayEquals(new float[0], empty.field("embedding").toFloatArray());
+        assertThrows(IndexOutOfBoundsException.class, () -> empty.getRecord(0));
+        NpyStructuredArray shapes = eagerFixture("v1_subarray_shapes.npy");
+        assertEquals(List.of(2L, 1L), shapes.field("singleton").shape());
+        assertEquals(0, shapes.field("singleton").getLong(1, 0));
+        assertEquals(List.of(2L), shapes.field("scalar").shape());
+        assertEquals(List.of(2L, 3L, 0L), shapes.field("empty_matrix").shape());
+        assertEquals(0, shapes.getRecord(1).field("empty_matrix").elementCount());
+        assertEquals(0, eagerFixture("v2_subarray_zero_record.npy").field("empty_s").elementCount());
+
+        byte[] payload = {1, 2, 3, 4, 5, 6};
+        NpyStructuredArray fortran = NpyReader.readStructured(new ByteArrayInputStream(npy(
+                "[('s','|i1'),('m','|i1',(2,1)),('huge','<U999999999',(9223372036854775807,2,0)),"
+                        + "('zero_s','|S0',(2,)),('zero_u','<U0',(2,))]", "(2,)", true, payload)));
+        assertTrue(fortran.fortranOrder());
+        assertTrue(fortran.field("s").fortranOrder());
+        assertFalse(fortran.field("m").fortranOrder());
+        assertEquals(6, fortran.field("m").getLong(1, 1, 0));
+        assertEquals(List.of(2L, Long.MAX_VALUE, 2L, 0L), fortran.field("huge").shape());
+        assertArrayEquals(new byte[0], fortran.getRecord(1).field("zero_s").getBytes(1));
+        assertArrayEquals(new String[]{"", "", "", ""}, fortran.field("zero_u").toStringArray());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[('a','|i1',(1073741824,))]", "[('a','|S8',(134217728,))]",
+            "[('a','<U1',(9223372036854775807,0)),('b','|S0',(9223372036854775807,))]",
+            "[('a','|S16777217',(1,))]", "[('a','<U4194305',(1,))]",
+            "[('a','|i1',(2,)),('','|V9223372036854775805')]"})
+    void eagerRejectsInfeasibleLayoutsBeforePayload(String descriptor) {
+        byte[] bytes = npy(descriptor, "(2,)", false, new byte[0]);
+        for (boolean owned : List.of(false, true)) {
+            ProbeInput input = new ProbeInput(bytes);
+            IOException error = assertThrows(IOException.class, () -> {
+                if (owned) {
+                    NpyReader.readStructured(TrackingPath.forInput(input));
+                } else {
+                    NpyReader.readStructured(input);
+                }
+            });
+            assertTrue(error.getMessage().matches(".*(capacity|byte limit|payload size).*"));
+            assertEquals(input.headerEnd, input.position);
+            assertEquals(owned ? 1 : 0, input.closeCalls);
+        }
+    }
+
+    @Test
+    void eagerAggregateEstimateCanOverflowEvenWhenExpandedColumnsFit() throws IOException {
+        List<String> fields = new ArrayList<>();
+        for (int i = 0; i < 256; i++) {
+            fields.add("('u" + i + "','<U4194304',(1,))");
+        }
+        String descriptor = "[" + String.join(",", fields) + "]";
+        int records = Integer.MAX_VALUE - 8;
+        NpyStructuredDType dtype = readDescriptor(descriptor).dtype();
+        assertDoesNotThrow(() -> Math.multiplyExact(dtype.itemWidthBytes(), records));
+        assertEquals(records, NpyStructuredArray.checkedLength(dtype, records, 1));
+        ProbeInput input = new ProbeInput(npy(descriptor, "(" + records + ",)", false, new byte[0]));
+        IOException error = assertThrows(IOException.class,
+                () -> NpyReader.readStructured(input, new NpyReadOptions(false, Long.MAX_VALUE - 1)));
+        assertInstanceOf(ArithmeticException.class, error.getCause());
+        assertEquals(input.headerEnd, input.position);
+    }
+
+    @Test
+    void eagerKeepsOriginalSubarrayReadFailureAndDoesNotReadAhead() throws IOException {
+        byte[] bytes = fixture("v3_subarray_padded.npy");
+        for (int offset : new int[]{3, 17, 26, 63}) {
+            ProbeInput input = new ProbeInput(bytes);
+            input.failAt = input.headerEnd + 64 + offset;
+            input.boundary = input.failAt + 1;
+            IOException original = new IOException("transient failure");
+            input.readFailure = original;
+            input.closeFailure = original;
+            assertSame(original, assertThrows(IOException.class,
+                    () -> NpyReader.readStructured(TrackingPath.forInput(input))));
+            assertEquals(input.headerEnd + 64 + offset, input.position);
+            assertEquals(1, input.closeCalls);
+
+            input.bytes = Arrays.copyOf(bytes, input.position);
+            ProbeInput truncated = new ProbeInput(input.bytes);
+            truncated.boundary = truncated.bytes.length + 1;
+            EOFException eof = assertThrows(EOFException.class, () -> NpyReader.readStructured(truncated));
+            assertTrue(eof.getMessage().contains("received " + offset));
+            assertEquals(0, truncated.closeCalls);
         }
     }
 
@@ -476,9 +725,15 @@ class NpyStructuredSubarrayTest {
             assertEquals(input.boundary, input.position);
             assertFalse(reader.hasNext());
         }
+        NpyArray eager = NpyReader.readStructured(new ByteArrayInputStream(
+                npy(descriptor, "(1,)", false, payload.array()))).field("text");
+        assertEquals(first, eager.getString(0, 0));
+        assertEquals(second, eager.getString(0, 1));
 
         // Put a surrogate in the second element's partial final chunk.
         payload.putInt(payload.capacity() - Integer.BYTES, 0xd800);
+        assertThrows(IOException.class, () -> NpyReader.readStructured(new ByteArrayInputStream(
+                npy(descriptor, "(1,)", false, payload.array()))));
         ProbeInput malformed = new ProbeInput(npy(descriptor, "(1,)", false, payload.array()));
         try (NpyStructuredReader reader = NpyReader.openStructured(malformed)) {
             malformed.boundary += payload.capacity();
@@ -560,6 +815,10 @@ class NpyStructuredSubarrayTest {
 
     private static NpyStructuredReader openFixture(String name) throws IOException {
         return NpyReader.openStructured(new ByteArrayInputStream(fixture(name)));
+    }
+
+    private static NpyStructuredArray eagerFixture(String name) throws IOException {
+        return NpyReader.readStructured(new ByteArrayInputStream(fixture(name)));
     }
 
     private static NpyStructuredHeader fixtureHeader(String name) throws IOException {

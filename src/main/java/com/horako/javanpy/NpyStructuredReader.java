@@ -25,8 +25,7 @@ import java.util.NoSuchElementException;
  * stream bytes.</p>
  */
 public final class NpyStructuredReader implements AutoCloseable {
-    // Keep headroom for JVM array headers; this is not a heap budget.
-    private static final int MAX_SUBARRAY_LENGTH = Integer.MAX_VALUE - 8;
+    static final int SUBARRAY_UNICODE_SCRATCH_BYTES = 8192;
 
     private final InputStream input;
     private final boolean ownsInput;
@@ -71,17 +70,10 @@ public final class NpyStructuredReader implements AutoCloseable {
     }
 
     private static NpyStructuredReader initialize(InputStream input, boolean ownsInput, NpyReadOptions options,
-                                                  boolean allowSubarrays) throws IOException {
+                                                  boolean streaming) throws IOException {
         NpyVersion version = NpyFormat.readVersion(input);
         NpyStructuredHeader header = NpyFormat.readStructuredHeader(input, version);
         List<NpyStructuredField> fields = header.dtype().fields();
-        if (!allowSubarrays) {
-            for (NpyStructuredField field : fields) {
-                if (field.isSubarray()) {
-                    throw new IOException("Eager structured subarray value reading is not supported: " + field.name());
-                }
-            }
-        }
         if (header.shape().size() != 1) {
             throw new IOException("Structured value reading supports rank-one arrays only");
         }
@@ -92,7 +84,7 @@ public final class NpyStructuredReader implements AutoCloseable {
         for (int i = 0; i < fields.size(); i++) {
             NpyStructuredField field = fields.get(i);
             if (field.isSubarray()) {
-                if (count != 0) {
+                if (streaming && count != 0) {
                     if (subarrays == null) {
                         subarrays = new SubarrayLayout[fields.size()];
                     }
@@ -130,8 +122,9 @@ public final class NpyStructuredReader implements AutoCloseable {
                 }
             }
             long width = field.itemWidthBytes();
-            if (length > MAX_SUBARRAY_LENGTH
-                    || (field.dtype().kind() == NpyDType.Kind.BYTE_STRING && width > MAX_SUBARRAY_LENGTH)) {
+            if (length > NpyStructuredStorage.MAX_SUBARRAY_LENGTH
+                    || (field.dtype().kind() == NpyDType.Kind.BYTE_STRING
+                    && width > NpyStructuredStorage.MAX_SUBARRAY_LENGTH)) {
                 throw new IOException("Structured subarray field " + field.name()
                         + " exceeds Java backing-storage capacity");
             }
@@ -218,17 +211,14 @@ public final class NpyStructuredReader implements AutoCloseable {
     public NpyRecord readRecord() throws IOException {
         ensureReadable();
         NpyArray[] fields = subarrays == null ? null : new NpyArray[subarrays.length];
-        readRecordInto(fields);
+        readRecordInto(fields, null, null, 0);
         return new NpyRecord(version, dtype(), values, byteValues, stringValues, options, fields);
     }
 
-    /** Returns reusable completed-record workspace, valid until the next read. */
-    long[] readRecordBits() throws IOException {
+    /** Fills subarray columns directly and returns the reusable scalar bit slots. */
+    long[] readEagerRow(Object[] columns, int[] subarrayLengths, int row) throws IOException {
         ensureReadable();
-        if (subarrays != null) {
-            throw new IllegalStateException("Scalar record workspace cannot hold subarrays");
-        }
-        readRecordInto(null);
+        readRecordInto(null, columns, subarrayLengths, row);
         return values;
     }
 
@@ -239,7 +229,8 @@ public final class NpyStructuredReader implements AutoCloseable {
         }
     }
 
-    private void readRecordInto(NpyArray[] projections) throws IOException {
+    private void readRecordInto(NpyArray[] projections, Object[] columns, int[] subarrayLengths, int row)
+            throws IOException {
         if (values == null) {
             values = new long[dtype().fields().size()];
             scratch = new byte[Long.BYTES];
@@ -257,9 +248,18 @@ public final class NpyStructuredReader implements AutoCloseable {
                 NpyStructuredField field = fields.get(i);
                 readPadding(offset, field.offsetBytes());
                 if (field.isSubarray()) {
-                    SubarrayLayout layout = subarrays[i];
-                    projections[i] = readSubarray(field, layout);
-                    offset = field.offsetBytes() + layout.width();
+                    int length = columns == null ? subarrays[i].length() : subarrayLengths[i];
+                    // Eager preflight bounds the full column, including every row offset.
+                    long width = columns == null ? subarrays[i].width() : length * field.dtype().itemWidthBytes();
+                    if (columns == null) {
+                        Object storage = NpyStructuredStorage.allocate(field.dtype(), length);
+                        readSubarrayInto(field, length, width, storage, 0);
+                        projections[i] = NpyArray.fromOwnedColumn(version, field.dtype(), field.subarrayShape(),
+                                false, length, subarrays[i].strides(), storage, options);
+                    } else {
+                        readSubarrayInto(field, length, width, columns[i], row * length);
+                    }
+                    offset = field.offsetBytes() + width;
                     continue;
                 }
                 NpyDType type = field.dtype();
@@ -291,24 +291,23 @@ public final class NpyStructuredReader implements AutoCloseable {
         }
     }
 
-    private NpyArray readSubarray(NpyStructuredField field, SubarrayLayout layout) throws IOException {
+    private void readSubarrayInto(NpyStructuredField field, int length, long fieldWidth,
+                                  Object storage, int destination) throws IOException {
         NpyDType type = field.dtype();
-        int length = layout.length();
-        Object storage = NpyStructuredStorage.allocate(type, length);
-        if (layout.width() != 0) {
+        if (fieldWidth != 0) {
             int width = Math.toIntExact(type.itemWidthBytes());
             long recordWidth = dtype().itemWidthBytes();
             long start = field.offsetBytes();
             switch (type.kind()) {
-                case BYTE_STRING -> NpyStringDecoder.readBytesInto(input, (byte[]) storage, 0,
-                        Math.toIntExact(layout.width()), recordWidth, start);
+                case BYTE_STRING -> NpyStringDecoder.readBytesInto(input, (byte[]) storage,
+                        destination * width, Math.toIntExact(fieldWidth), recordWidth, start);
                 case UNICODE -> {
                     if (unicodeScratch == null) {
-                        unicodeScratch = new byte[8192];
+                        unicodeScratch = new byte[SUBARRAY_UNICODE_SCRATCH_BYTES];
                     }
                     String[] strings = (String[]) storage;
                     for (int i = 0; i < length; i++) {
-                        strings[i] = NpyStringDecoder.readUnicode(input, type, recordWidth,
+                        strings[destination + i] = NpyStringDecoder.readUnicode(input, type, recordWidth,
                                 start + (long) i * width, unicodeScratch);
                     }
                 }
@@ -317,16 +316,14 @@ public final class NpyStructuredReader implements AutoCloseable {
                     for (int i = 0; i < length; i++) {
                         NpyNumericDecoder.readFully(input, scratch, 0, width,
                                 recordWidth, start + (long) i * width);
-                        NpyStructuredStorage.storeNumeric(storage, i,
+                        NpyStructuredStorage.storeNumeric(storage, destination + i,
                                 NpyNumericDecoder.bits(scratch, 0, width, littleEndian));
                     }
                 }
             }
         } else if (type.kind() == NpyDType.Kind.UNICODE) {
-            Arrays.fill((String[]) storage, "");
+            Arrays.fill((String[]) storage, destination, destination + length, "");
         }
-        return NpyArray.fromOwnedColumn(version, type, field.subarrayShape(), false,
-                length, layout.strides(), storage, options);
     }
 
     private void readPadding(long offset, long end) throws IOException {

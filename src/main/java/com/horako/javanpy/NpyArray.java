@@ -59,6 +59,20 @@ public final class NpyArray {
         return new NpyArray(version, derivedHeader, dtype, count, strides, storage, options);
     }
 
+    /** Copies one contiguous row of a C-order structured subarray column. */
+    NpyArray copyStructuredSubarray(int row, int length, List<Long> shape) {
+        Object copy = NpyStructuredStorage.allocate(dtype, length);
+        int start = row * length;
+        int size = length;
+        if (dtype.kind() == NpyDType.Kind.BYTE_STRING) {
+            size = ((byte[]) copy).length;
+            start = row * size;
+        }
+        System.arraycopy(storage, start, copy, 0, size);
+        return fromOwnedColumn(version, dtype, shape, false, length,
+                Arrays.copyOfRange(strides, 1, strides.length), copy, options);
+    }
+
     static NpyArray read(NpyVersion version, NpyHeader header, NpyDType dtype,
                          long count, NpyValueDecoder decoder, NpyReadOptions options) throws IOException {
         int length = checkedLength(dtype, count, header.shape().size(), options);

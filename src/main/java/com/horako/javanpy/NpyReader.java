@@ -141,8 +141,8 @@ public final class NpyReader implements AutoCloseable {
     }
 
     /**
-     * Eagerly reads numeric/S/U structured scalar-field columns; subarrays are
-     * rejected before payload reads. A finite allocation budget is
+     * Eagerly reads numeric/S/U structured columns, including fixed-size
+     * subarrays. A finite allocation budget is
      * checked collectively before backing allocation or payload reads; the default
      * has no aggregate limit and may exhaust the Java heap. Options also control S
      * padding. The caller's stream remains open on success and failure.
