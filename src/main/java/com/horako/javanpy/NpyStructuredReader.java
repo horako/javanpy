@@ -6,9 +6,10 @@ import java.util.List;
 import java.util.NoSuchElementException;
 
 /**
- * A single-use, non-thread-safe reader of rank-one numeric/string structured arrays,
+ * A single-use, non-thread-safe reader of rank-one structured arrays with scalar numeric/string fields,
  * opened by {@link NpyReader#openStructured(InputStream)} or its path overloads.
  * Records are independent immutable snapshots in physical file order.
+ * Subarray field layouts are rejected at open before payload reads.
  *
  * <p>No buffering, seeking or read-ahead is introduced. Caller-owned streams are
  * never closed. Path-owned streams must be closed even after exhaustion or failure.
@@ -57,6 +58,12 @@ public final class NpyStructuredReader implements AutoCloseable {
             throws IOException {
         NpyVersion version = NpyFormat.readVersion(input);
         NpyStructuredHeader header = NpyFormat.readStructuredHeader(input, version);
+        for (NpyStructuredField field : header.dtype().fields()) {
+            if (field.isSubarray()) {
+                throw new IOException("Structured subarray value reading is not supported: " + field.name()
+                        + " (metadata is available via NpyFormat.readStructuredHeader)");
+            }
+        }
         if (header.shape().size() != 1) {
             throw new IOException("Structured value reading supports rank-one arrays only");
         }

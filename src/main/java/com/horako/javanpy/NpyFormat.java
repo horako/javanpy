@@ -283,14 +283,23 @@ public final class NpyFormat {
                     expect(',');
                     skipWhitespace();
                     if (peek() == '[' || peek() == '(' || peek() == '{') {
-                        throw error("Nested structures, subarrays and dictionary field descriptors are not supported");
+                        throw error("Nested structures and tuple or dictionary field dtypes are not supported");
                     }
                     String scalar = parseString();
+                    List<Long> subarrayShape = List.of();
                     skipWhitespace();
                     if (consume(',')) {
                         skipWhitespace();
                         if (peek() != ')') {
-                            throw error("Structured subarrays and field tuples with more than two items are not supported");
+                            if (name.isEmpty()) {
+                                throw error("Unnamed padding fields cannot have a subarray shape");
+                            }
+                            subarrayShape = parseShape("Structured subarray shape");
+                            if (subarrayShape.isEmpty()) {
+                                throw error("Structured subarray shape must have at least one dimension");
+                            }
+                            skipWhitespace();
+                            consume(',');
                         }
                     }
                     expect(')');
@@ -300,9 +309,9 @@ public final class NpyFormat {
                             width = parsePaddingWidth(scalar);
                         } else {
                             NpyDType dtype = NpyDType.parse(scalar);
-                            NpyStructuredField field = new NpyStructuredField(name, dtype, offset);
+                            NpyStructuredField field = new NpyStructuredField(name, dtype, offset, subarrayShape);
                             recordFields.add(field);
-                            width = dtype.itemWidthBytes();
+                            width = field.itemWidthBytes();
                         }
                         offset = Math.addExact(offset, width);
                     } catch (IllegalArgumentException | ArithmeticException exception) {
@@ -357,6 +366,10 @@ public final class NpyFormat {
         }
 
         private List<Long> parseShape() throws IOException {
+            return parseShape("NPY header field shape");
+        }
+
+        private List<Long> parseShape(String label) throws IOException {
             expect('(');
             skipWhitespace();
             List<Long> dimensions = new ArrayList<>();
@@ -375,7 +388,7 @@ public final class NpyFormat {
                 } else if (dimensions.size() > 1 && consume(')')) {
                     return dimensions;
                 } else {
-                    throw error("NPY header field shape must be a tuple");
+                    throw error(label + " must be a tuple");
                 }
             }
         }
@@ -574,9 +587,14 @@ public final class NpyFormat {
         }
 
         private void skipWhitespace() {
-            while (position < text.length() && Character.isWhitespace(text.charAt(position))) {
+            while (position < text.length() && isStructuralWhitespace(text.charAt(position))) {
                 position++;
             }
+        }
+
+        private static boolean isStructuralWhitespace(char character) {
+            return character == ' ' || character == '\t' || character == '\f'
+                    || character == '\n' || character == '\r';
         }
 
         private IOException error(String message) {

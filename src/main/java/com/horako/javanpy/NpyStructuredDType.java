@@ -34,7 +34,7 @@ public final class NpyStructuredDType {
             if (field.offsetBytes() < end) {
                 throw new IllegalArgumentException("Overlapping or out-of-order structured fields are not supported");
             }
-            end = Math.addExact(field.offsetBytes(), field.dtype().itemWidthBytes());
+            end = Math.addExact(field.offsetBytes(), field.itemWidthBytes());
             if (end > itemWidthBytes) {
                 throw new IllegalArgumentException("Structured field extends beyond the record size: " + field.name());
             }

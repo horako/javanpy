@@ -10,7 +10,8 @@ Provide a Java 21 API for reading NumPy `.npy` arrays from non-seekable streams 
 - Explicit resource ownership and bounded streaming memory.
 - Compatibility with the existing `NpyFormat`, `NpyHeader`, and `NpyVersion` APIs.
 - Structured numeric and fixed-width string dtype inspection at any rank,
-  rank-one mixed numeric/string record streaming, and eager native-width numeric,
+  including fixed-size subarray fields; rank-one scalar-field record streaming
+  and eager native-width numeric,
   flat S and validated U field columns with immutable snapshots and serialized padding.
 
 Python pickle deserialization is out of scope.
@@ -339,7 +340,7 @@ New metadata types are immutable, with package-private header/dtype construction
 | --- | --- |
 | `NpyStructuredHeader` | `descr()`, `dtype()`, `fortranOrder()`, `shape()` |
 | `NpyStructuredDType` | `descriptor()`, `fields()`, `field(String)`, `itemWidthBytes()` |
-| `NpyStructuredField` | Public record `(String name, NpyDType dtype, long offsetBytes)` |
+| `NpyStructuredField` | Public record `(String name, NpyDType dtype, long offsetBytes, List<Long> subarrayShape)`; `isSubarray()`, `itemWidthBytes()` |
 
 `fields()` is an immutable list of actual named fields in declaration order.
 The lookup uses exact decoded names, without trimming, case folding or Unicode
@@ -364,7 +365,7 @@ scalar descriptor spelling and declared byte order. No structured/void kind is
 added to `NpyDType`, and `NpyHeader` keeps its existing components and scalar
 descriptor semantics.
 
-The purpose-built grammar accepts a list of two-item field tuples:
+The original grammar accepted lists of two-item field tuples:
 
 ```text
 [('xp', '<f8'), ('fp', '<f8')]
@@ -386,10 +387,11 @@ The standard descriptor list cannot express overlapping or out-of-order fields;
 nonstandard explicit-offset dictionaries are rejected, and the internal layout
 validator independently rejects those layouts.
 
-Nested structures, subarrays (including a third field-tuple item), titles/aliases,
+Nested structures, titles/aliases,
 arbitrary dtype-constructor tuples/dictionaries, named void fields, booleans,
 objects/pickle, complex and datetime/timedelta fields are
-explicitly unsupported. Parsing does not evaluate Python or recursively interpret
+explicitly unsupported. Issue #30 below extends the grammar with subarray shapes
+for supported scalar field dtypes. Parsing does not evaluate Python or recursively interpret
 arbitrary literals. Existing scalar header grammar and dtype validation placement
 are unchanged: scalar headers still accept descriptor strings independently of
 whether a scalar value reader supports them.
@@ -607,8 +609,8 @@ defensive exports, metadata provenance, coordinates and external-package usage.
 
 All four stages are implemented. Structured
 value APIs accept rank one only; metadata inspection is not rank-restricted.
-Issue #21 below extends eager fields to S/U. Structured booleans, nested structures
-and subarrays remain unsupported.
+Issue #21 below extends eager fields to S/U. Structured booleans and nested
+structures remain unsupported; Issue #30 adds metadata only for subarrays.
 
 ## Structured strings: Issue #21
 
@@ -639,8 +641,8 @@ out-of-bounds ranges and overflowing layouts remain invalid.
 Unnamed `|Vn` padding and exact original descriptor expressions are preserved.
 There is no inferred native alignment. Field-name lookup and Python
 surrogate-valued code-point restrictions are unchanged. Nested structures,
-subarrays, titles/aliases, objects/pickle, booleans and other unsupported kinds
-remain rejected. Scalar header parsing continues to reject structured descriptor
+titles/aliases, objects/pickle, booleans and other unsupported kinds remain
+rejected. Scalar header parsing continues to reject structured descriptor
 lists and to parse scalar descriptor strings independently of dtype validation.
 `NpyReadOptions` is unchanged.
 
@@ -824,6 +826,42 @@ no maximum-sized columns. The successful 16 MiB S/U decoding regression runs onc
 with supplementary Unicode and generated input rather than a large fixture.
 All 33 structured NumPy fixtures have a byte-for-byte reproduction check;
 Python/NumPy are not used by Maven.
+
+## Structured subarrays: Issue #30
+
+Stage 1 adds metadata only. A named field can use a three-item tuple such as
+`('embedding', '<f4', (128,))`. The existing `dtype()` accessor returns the base
+scalar dtype, including its byte-order marker. `subarrayShape()` is an immutable
+list of field dimensions, independent of the parent shape. `isSubarray()`
+distinguishes scalar fields (empty dimension list) from subarrays, even those
+with zero elements. The three-argument scalar constructor and original accessors
+are retained. The fourth record component changes record-pattern arity, reflective
+record components, and the generated `toString()` and hash values; equality now
+includes the shape.
+
+NumPy 2.3.3 writes a numeric field constructed with `()` as a two-item scalar
+descriptor. It writes `(1,)`, `(0,)` and `(3, 0)` as three-item descriptors and
+canonicalizes a bare integer constructor shape to a singleton tuple. The parser
+accepts the serialized tuple forms, not bare integer shapes or an explicit third
+item of `()`. Zero-width fields can share the next field's offset. NumPy 2.3.3's
+tuple constructor rejected the probed `S0` and `U0` subarrays; Java metadata
+supports zero-width bases when explicitly described in a header.
+
+Dimensions are validated individually. Any zero dimension makes the element
+count zero before multiplication; otherwise products must fit `long`.
+`itemWidthBytes()` is the checked element count times base width (one base
+element for scalars). Layout validation and offset accumulation use the full
+field width. Unnamed `|Vn` padding stays a two-item entry. The accepted scalar
+families, NPY version handling, and Unicode name rules are unchanged; nested
+structured dtypes, structured booleans and objects/pickle remain unsupported.
+
+Outside quoted strings, the shared header parser recognizes only ASCII space,
+tab, form feed, line feed, and carriage return as structural whitespace.
+
+`openStructured` and `readStructured` reject subarrays in their shared
+initialization path, before consuming payload bytes, including empty parents
+and zero-element fields. Rank-one scalar-field value reading is unchanged.
+Streaming snapshots and eager subarray projections are deferred to later stages.
 
 ## Dtype compatibility
 

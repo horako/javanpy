@@ -15,6 +15,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NpyStructuredHeaderConsumerTest {
     @Test
+    void subarrayMetadataIsUsableOutsideLibraryPackage() throws IOException {
+        try (InputStream input = getClass().getResourceAsStream(
+                "/com/horako/javanpy/npy-structured/v1_subarray_shows.npy")) {
+            assertNotNull(input);
+            NpyStructuredHeader header = NpyFormat.readStructuredHeader(input);
+            NpyStructuredField embedding = header.dtype().field("embedding");
+            assertEquals(List.of(2L), header.shape());
+            assertEquals(List.of(128L), embedding.subarrayShape());
+            assertTrue(embedding.isSubarray());
+            assertEquals(4, embedding.dtype().itemWidthBytes());
+            assertEquals(512, embedding.itemWidthBytes());
+            assertEquals(76, embedding.offsetBytes());
+            assertEquals(embedding, new NpyStructuredField("embedding", NpyDType.parse("<f4"), 76, List.of(128L)));
+            NpyStructuredField show = header.dtype().field("show_id");
+            assertFalse(show.isSubarray());
+            assertEquals(new NpyStructuredField("show_id", NpyDType.parse("<i4"), 0), show);
+        }
+    }
+
+    @Test
     void stringMetadataIsUsableOutsideLibraryPackage() throws IOException {
         try (InputStream input = getClass().getResourceAsStream(
                 "/com/horako/javanpy/npy-structured/v3_string_mixed.npy")) {
