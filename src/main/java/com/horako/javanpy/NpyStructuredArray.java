@@ -41,20 +41,7 @@ public final class NpyStructuredArray {
         long[] strides = {length == 0 ? 0 : 1};
         Object[] columns = new Object[dtype.fields().size()];
         for (int field = 0; field < columns.length; field++) {
-            NpyDType type = dtype.fields().get(field).dtype();
-            columns[field] = switch (type.kind()) {
-                case SIGNED_INTEGER, UNSIGNED_INTEGER -> switch ((int) type.itemWidthBytes()) {
-                    case 1 -> new byte[length];
-                    case 2 -> new short[length];
-                    case 4 -> new int[length];
-                    case 8 -> new long[length];
-                    default -> throw new IllegalArgumentException("Unsupported integer field width");
-                };
-                case FLOAT -> type.itemWidthBytes() == Float.BYTES ? new float[length] : new double[length];
-                case BYTE_STRING -> new byte[Math.toIntExact(length * type.itemWidthBytes())];
-                case UNICODE -> new String[length];
-                default -> throw new IllegalArgumentException("Unsupported structured field dtype");
-            };
+            columns[field] = NpyStructuredStorage.allocate(dtype.fields().get(field).dtype(), length);
         }
         for (int row = 0; row < length; row++) {
             long[] bits = reader.readRecordBits();
@@ -64,7 +51,7 @@ public final class NpyStructuredArray {
                     case BYTE_STRING -> reader.copyByteString(field, (byte[]) columns[field],
                             (int) (row * type.itemWidthBytes()));
                     case UNICODE -> ((String[]) columns[field])[row] = reader.unicodeValue(field);
-                    default -> store(columns[field], row, bits[field]);
+                    default -> NpyStructuredStorage.storeNumeric(columns[field], row, bits[field]);
                 }
             }
         }
@@ -165,18 +152,6 @@ public final class NpyStructuredArray {
         }
     }
 
-    private static void store(Object column, int row, long bits) {
-        switch (column) {
-            case byte[] values -> values[row] = (byte) bits;
-            case short[] values -> values[row] = (short) bits;
-            case int[] values -> values[row] = (int) bits;
-            case long[] values -> values[row] = bits;
-            case float[] values -> values[row] = NpyNumericDecoder.floatFromBits(bits);
-            case double[] values -> values[row] = NpyNumericDecoder.doubleFromBits(bits);
-            default -> throw new IllegalStateException("Invalid numeric column storage");
-        }
-    }
-
     /** Returns the NPY format version. */
     public NpyVersion version() { return version; }
 
@@ -239,6 +214,6 @@ public final class NpyStructuredArray {
                 default -> bits[field] = fields[field].numericBits(element);
             }
         }
-        return new NpyRecord(dtype(), bits, bytes, strings, options);
+        return new NpyRecord(version, dtype(), bits, bytes, strings, options, null);
     }
 }

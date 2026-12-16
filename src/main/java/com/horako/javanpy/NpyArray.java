@@ -51,7 +51,7 @@ public final class NpyArray {
         this.options = options;
     }
 
-    /** Takes exclusive ownership of a collectively preflighted column and immutable shared strides. */
+    /** Takes exclusive ownership of preflighted structured field storage; strides are shared read-only. */
     static NpyArray fromOwnedColumn(NpyVersion version, NpyDType dtype, List<Long> shape,
                                    boolean fortranOrder, long count, long[] strides, Object storage,
                                    NpyReadOptions options) {
@@ -189,7 +189,7 @@ public final class NpyArray {
     /** Returns the NPY format version. */
     public NpyVersion version() { return version; }
 
-    /** Returns the parsed scalar header, or derived scalar metadata for a structured field column. */
+    /** Returns the parsed scalar header, or derived header metadata for a structured field. */
     public NpyHeader header() { return header; }
 
     /** Returns the validated dtype, preserving its original descriptor. */

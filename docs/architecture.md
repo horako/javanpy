@@ -610,7 +610,7 @@ defensive exports, metadata provenance, coordinates and external-package usage.
 All four stages are implemented. Structured
 value APIs accept rank one only; metadata inspection is not rank-restricted.
 Issue #21 below extends eager fields to S/U. Structured booleans and nested
-structures remain unsupported; Issue #30 adds metadata only for subarrays.
+structures remain unsupported; Issue #30 adds subarray metadata and streaming.
 
 ## Structured strings: Issue #21
 
@@ -824,7 +824,7 @@ empty enormous descriptors, every record byte's truncation/transient failure,
 cleanup suppression and external-package APIs. Preflight boundary tests allocate
 no maximum-sized columns. The successful 16 MiB S/U decoding regression runs once,
 with supplementary Unicode and generated input rather than a large fixture.
-All 33 structured NumPy fixtures have a byte-for-byte reproduction check;
+All 41 structured NumPy fixtures have a byte-for-byte reproduction check;
 Python/NumPy are not used by Maven.
 
 ## Structured subarrays: Issue #30
@@ -858,10 +858,36 @@ structured dtypes, structured booleans and objects/pickle remain unsupported.
 Outside quoted strings, the shared header parser recognizes only ASCII space,
 tab, form feed, line feed, and carriage return as structural whitespace.
 
-`openStructured` and `readStructured` reject subarrays in their shared
-initialization path, before consuming payload bytes, including empty parents
-and zero-element fields. Rank-one scalar-field value reading is unchanged.
-Streaming snapshots and eager subarray projections are deferred to later stages.
+Stage 2 enables subarray values in `openStructured`; parents still must have
+rank one. `readStructured` continues to reject all subarray layouts before
+payload I/O, including empty parents and zero-element fields. Eager subarray
+values are deferred to Stage 3.
+
+Streaming initialization checks record payload arithmetic and preflights each
+subarray's element count, flat `S` capacity, and applicable string width limit.
+Empty parents need no subarray storage; empty fields need no element reads.
+The eager allocation budget does not apply to streaming. Capacity checks do
+not bound the total heap used by a record or by retained snapshots.
+
+The reader shares read-only C-order strides between projections of a field and
+reuses numeric/padding and Unicode decode scratch buffers. Numeric values go
+directly into native-width primitive arrays, `S` bytes into a flat array, and
+validated `U` elements into a `String[]`. Each record takes ownership of its own
+completed projections after all trailing padding has been consumed. Payload
+failures retain the same terminal reader state and exception identity as
+scalar-field reads. The reader never allocates a record-width padding buffer.
+
+```java
+NpyArray embedding = record.field("embedding");
+float firstComponent = embedding.getFloat(0);
+```
+
+`NpyRecord.field(name)` returns the same immutable projection on repeated access;
+its shape is the field shape alone, not the parent shape. It preserves the base
+dtype/order and the `S` padding option, and uses `NpyArray`'s defensive exports.
+Ordinary scalars use the existing rank-zero `NpyArray` representation and are
+projected lazily. Scalar getters retain their original behavior and reject
+subarray fields rather than selecting the first element.
 
 ## Dtype compatibility
 

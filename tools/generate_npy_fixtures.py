@@ -243,10 +243,24 @@ def save_structured_subarray_fixtures() -> None:
         ("zero_s", "|S0"), ("zero_u", "<U0"), ("scalar", "<i4", ()), ("singleton", "<i4", (1,)),
     ])
     zero_record = np.zeros(2, dtype=[("empty_s", "|S2", (0,)), ("empty_u", ">U3", (3, 0))])
+    numeric = np.zeros(1, dtype=[
+        ("i1", "|i1", (2,)), ("u1", "|u1", (2,)),
+        ("i2", "<i2", (2,)), ("u2", ">u2", (2,)),
+        ("i4", ">i4", (2,)), ("u4", "<u4", (2,)),
+        ("i8", "<i8", (2,)), ("u8", ">u8", (2,)),
+        ("f4le", "<f4", (2,)), ("f4be", ">f4", (2,)),
+        ("f8le", "<f8", (2,)), ("f8be", ">f8", (2,)),
+    ])
+    for width in (1, 2, 4, 8):
+        half_range = 1 << (width * 8 - 1)
+        numeric[f"i{width}"][0] = [-half_range, half_range - 1]
+        numeric[f"u{width}"][0] = [half_range, 2 * half_range - 1]
+    for field in ("f4le", "f4be", "f8le", "f8be"):
+        numeric[field][0] = [-0.0, 1.25]
     for name, array, version in (
         ("shows", shows, 1), ("profiles", profiles, 2), ("profiles_empty", profiles[:0], 2),
         ("channels", channels, 3), ("padded", padded, 3), ("shapes", shapes, 1),
-        ("zero_record", zero_record, 2),
+        ("zero_record", zero_record, 2), ("numeric", numeric, 3),
     ):
         save_fixture(f"v{version}_subarray_{name}.npy", array, (version, 0), STRUCTURED_FIXTURE_DIR)
 

@@ -65,10 +65,18 @@ final class NpyStringDecoder {
 
     static String readUnicode(InputStream input, NpyDType dtype,
                               long elementWidth, long elementOffset) throws IOException {
+        return readUnicode(input, dtype, elementWidth, elementOffset, null);
+    }
+
+    static String readUnicode(InputStream input, NpyDType dtype, long elementWidth,
+                              long elementOffset, byte[] workspace) throws IOException {
         long width = dtype.itemWidthBytes();
         checkedStringLength(width / Integer.BYTES * 2);
+        if (width == 0) {
+            return "";
+        }
         boolean littleEndian = NpyNumericDecoder.isLittleEndian(dtype.byteOrder());
-        byte[] buffer = new byte[(int) Math.min(width, 8192)];
+        byte[] buffer = workspace != null ? workspace : new byte[(int) Math.min(width, 8192)];
         StringBuilder value = new StringBuilder((int) Math.min(width / Integer.BYTES, 8192));
         int unpaddedLength = 0;
         for (long offset = 0; offset < width; offset += buffer.length) {

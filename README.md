@@ -8,9 +8,10 @@ and streams numeric, boolean and fixed-width string values in physical file orde
 Numeric, boolean, and fixed-width string arrays can also be loaded eagerly for
 multidimensional access. Structured numeric and fixed-width `S`/`U` dtype headers
 can be inspected without reading their payload, including fixed-size subarray
-fields. Rank-one structured arrays with scalar numeric/string fields can be
-streamed as immutable record snapshots or loaded eagerly into native-width
-numeric, flat byte-string and validated Unicode columns.
+fields. Rank-one structured arrays with scalar and subarray numeric/string fields
+can be streamed as immutable record snapshots. Layouts with only scalar fields
+can also be loaded eagerly into native-width numeric, flat byte-string and
+validated Unicode columns.
 
 ## Installation
 
@@ -83,7 +84,7 @@ it does not write arrays or unpack `.npz` archives.
 | Fixed-width byte strings (`Sn`) | Yes; `byte[]` or explicit strict charset decoding | Yes |
 | Fixed-width UTF-32 Unicode (`Un`) | Yes; validated Java `String` | Yes |
 | Structured arrays of supported scalar numeric/S/U fields | Separate `openStructured` / `readStructured` APIs | Rank-one values; metadata at any rank |
-| Fixed-size subarrays of supported numeric/S/U fields | No | Metadata only, at any parent rank; value reading pending |
+| Fixed-size subarrays of supported numeric/S/U fields | `openStructured` and `NpyRecord.field` | Rank-one parent for streaming; metadata at any parent rank; eager values pending |
 | float16, extended-precision floats, complex | No | No |
 | datetime / timedelta | No | No |
 | Object / pickle, variable-width `T` / `StringDType` | No; never unpickled | No |
@@ -412,10 +413,11 @@ element-count or payload-size products or applying eager allocation limits.
 Existing `NpyFormat.readHeader(...)`, scalar `NpyReader.open/read(...)`,
 `NpyArray`, `NpyHeader` and `NpyDType` contracts are unchanged.
 
-Structured scalar `S`/`U` metadata, streaming and eager loading are supported,
-including empty arrays and zero-byte records. Both structured value factories
-remain rank-one only and reject layouts containing any subarray field before
-reading payload bytes, even when the parent or field has zero elements.
+Structured streaming and eager loading remain rank-one only and support empty
+arrays and zero-byte records. Only streaming supports subarray values.
+`readStructured` rejects layouts containing any subarray field before reading
+payload bytes, even when the parent or field has zero elements. Eager subarray
+reading is deferred to Stage 3 of Issue #30.
 
 ## Structured streaming
 
@@ -446,9 +448,11 @@ remaining count. `hasNext()` checks that remaining count without I/O.
 Each `readRecord()` consumes one complete record, including leading, inter-field
 and trailing padding. Mixed numeric/`S`/`U` types and per-field byte orders are supported.
 Padding values are ignored, including nonzero padding. No partial record is
-published. The decoder uses memory proportional to field count and current string
-widths, not array length or padded record size, and validates payload size with checked `long`
-arithmetic before reading values. Empty rank-one arrays are supported; other
+published. The decoder uses reusable scratch space and each snapshot owns its
+subarray storage. Neither scales with array length or record padding. The reader
+checks payload size and the Java backing-array capacity needed for subarray fields
+before reading values. These checks do not guarantee available heap for a large
+individual record or for snapshots retained by the caller. Empty rank-one arrays are supported; other
 ranks are rejected before payload consumption. Metadata-only parsing still
 accepts any rank.
 
@@ -483,6 +487,25 @@ close. Getters perform no stream I/O and match field names exactly:
 Unknown names and incompatible getters throw `IllegalArgumentException`; null
 names throw `NullPointerException`. No implicit numeric widening or conversion
 is performed beyond the integer access rules above.
+
+For a fixed-size subarray, use the field projection rather than a scalar getter:
+
+```java
+try (NpyStructuredReader reader = NpyReader.openStructured(Path.of("profiles.npy"))) {
+    while (reader.hasNext()) {
+        NpyRecord record = reader.readRecord();
+        NpyArray embedding = record.field("embedding");
+        float firstComponent = embedding.getFloat(0); // '<f4', shape (128,)
+    }
+}
+```
+
+`field(name)` returns a cached, immutable `NpyArray` with the field dimensions
+only, in C order regardless of the parent header's order flag. Exports are
+defensive copies. On scalar fields the same method returns a rank-zero array with
+one value (for example `record.field("profile_id").getLong()`); this projection
+is created only on first access. Existing scalar getters reject subarray fields,
+even singletons.
 
 There is no implicit charset for `S`. Trailing zero bytes are stripped by default
 or preserved with `new NpyReadOptions(true)`, before charset conversion. `U` uses
@@ -704,14 +727,14 @@ true zero-width arrays, and C/Fortran matrices in NPY versions 1 through 3.
 To regenerate only the eager empty and asymmetric rank-four C/Fortran fixtures,
 use `python tools/generate_npy_fixtures.py --eager-only`. Eager scalar tests
 reuse the existing NumPy-generated `v1_scalar.npy` fixture.
-To regenerate all 40 structured fixtures, use
+To regenerate all 41 structured fixtures, use
 `python tools/generate_npy_fixtures.py --structured-only`. These include a
 synthetic 2,001-record `xp`/`fp` calibration layout in all three NPY versions,
 every supported numeric width, mixed byte orders, escaped/Unicode names, empty
 arrays, and explicit/aligned padding. Calibration values are deterministic test
-data, not a copy of the production lookup. Seven subarray fixtures cover the
+data, not a copy of the production lookup. Eight subarray fixtures cover the
 three Issue #30 layouts, multidimensional string/numeric fields, padding,
-empty shapes and shared offsets.
+empty shapes, shared offsets and native-width numeric streaming.
 To regenerate only structured streaming fixtures, use
 `python tools/generate_npy_fixtures.py --structured-streaming-only`. These add
 signed/unsigned boundaries, floating-point raw-bit cases in little-, big- and
@@ -727,7 +750,7 @@ including `<U0`, for host-independent serialization; synthetic Java headers
 independently cover native byte order.
 
 Check that both the default and `--structured-only` generation paths include all
-40 structured fixtures and reproduce their checked-in bytes without writing files:
+41 structured fixtures and reproduce their checked-in bytes without writing files:
 
 ```sh
 python -B -m unittest discover -s tools -p 'test_generate_npy_fixtures.py'

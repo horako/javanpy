@@ -1,10 +1,14 @@
 package com.horako.javanpy.consumer;
 
 import com.horako.javanpy.NpyDType;
+import com.horako.javanpy.NpyArray;
 import com.horako.javanpy.NpyFormat;
+import com.horako.javanpy.NpyReader;
+import com.horako.javanpy.NpyRecord;
 import com.horako.javanpy.NpyStructuredDType;
 import com.horako.javanpy.NpyStructuredField;
 import com.horako.javanpy.NpyStructuredHeader;
+import com.horako.javanpy.NpyStructuredReader;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -14,6 +18,22 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NpyStructuredHeaderConsumerTest {
+    @Test
+    void streamingSubarrayValuesAreUsableOutsideLibraryPackage() throws IOException {
+        try (InputStream input = getClass().getResourceAsStream(
+                "/com/horako/javanpy/npy-structured/v1_subarray_shows.npy")) {
+            assertNotNull(input);
+            try (NpyStructuredReader reader = NpyReader.openStructured(input)) {
+                NpyRecord record = reader.readRecord();
+                NpyArray embedding = record.field("embedding");
+                assertSame(embedding, record.field("embedding"));
+                assertEquals(List.of(128L), embedding.shape());
+                assertEquals(127f, embedding.getFloat(127));
+                assertEquals(7, record.field("show_id").getLong());
+            }
+        }
+    }
+
     @Test
     void subarrayMetadataIsUsableOutsideLibraryPackage() throws IOException {
         try (InputStream input = getClass().getResourceAsStream(
