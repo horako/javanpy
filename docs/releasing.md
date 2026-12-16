@@ -1,24 +1,23 @@
 # Manual Maven Central release
 
-The planned first release is `com.horako:javanpy:0.1.0`, not yet published.
-The preparation POM stays at `0.1-SNAPSHOT`. Configuration approval does not
-authorize version changes, signing, upload, publication, tags or GitHub Releases.
-Each release action below requires maintainer authorization.
+The current release candidate is `com.horako:javanpy:0.2.0`. Preparing or
+verifying a candidate does not authorize signing, upload, publication, tags
+or GitHub Releases. Each release action below requires maintainer authorization.
 
 ## Ordinary builds and PR CI
 
 ```sh
 java -version
 mvn -version
-mvn clean verify
+mvn -P'!central-release' clean verify
 ```
 
 The ordinary build runs tests and attaches main, sources and Javadoc JARs:
 
 ```text
-target/javanpy-0.1-SNAPSHOT.jar
-target/javanpy-0.1-SNAPSHOT-sources.jar
-target/javanpy-0.1-SNAPSHOT-javadoc.jar
+target/javanpy-0.2.0.jar
+target/javanpy-0.2.0-sources.jar
+target/javanpy-0.2.0-javadoc.jar
 ```
 
 Doclint is active and Javadoc errors fail the build; missing-documentation
@@ -51,15 +50,17 @@ and sources JARs. It is staged as a Javadoc resource and included as
 
 ## Release preparation
 
-1. Review and merge configuration changes while keeping `0.1-SNAPSHOT`.
+1. Review and merge any configuration changes separately from the release version bump.
    The approved developer metadata is ID/name `horako` and public URL
    `https://github.com/horako`. Do not add a legal name, email or organization
    without separate approval. Verify effective profile activation as described
    above before preparing the candidate.
-2. With explicit approval, select version `0.1.0`, update the POM and record the
-   reviewed release commit SHA. Use a clean, isolated checkout of that commit;
-   preserve unrelated local files. The namespace `com.horako` is verified.
-3. Check `java -version` and `mvn -version`, then run `mvn clean verify` on
+2. With explicit approval, prepare version `0.2.0` on `release/0.2.0` and record
+   the reviewed release commit SHA once committed. Use a clean, isolated
+   checkout of that commit for release builds; preserve unrelated local files.
+   The namespace `com.horako` is verified.
+3. Check `java -version` and `mvn -version`, then run
+   `mvn -P'!central-release' clean verify` on
    **Java 21**, including CI for the exact release commit. A newer JDK using
    `--release 21` is supplementary evidence, not a substitute for Java 21 tests.
    Never install a JDK or change IDE/JDK settings automatically.
@@ -72,8 +73,8 @@ and sources JARs. It is staged as a Javadoc resource and included as
 
 ## Authorized signing and local bundle generation
 
-Do not run the following command against the preparation snapshot. First obtain
-approval to sign the selected release candidate and confirm the POM is `0.1.0`.
+Do not run the following command during unsigned candidate preparation. First
+obtain approval to sign the selected release candidate and confirm the POM is `0.2.0`.
 The Central Publishing Maven Plugin 0.12.0 requires **Maven 3.9.2 or newer**.
 The existing Maven 3.9.10 environment satisfies this requirement; confirm the
 actual version with `mvn -version`.
@@ -115,11 +116,11 @@ shasum -a 256 target/central-publishing/central-bundle.zip
 Its root must contain Maven repository layout, without an extra wrapper:
 
 ```text
-com/horako/javanpy/0.1.0/
-    javanpy-0.1.0.jar
-    javanpy-0.1.0-sources.jar
-    javanpy-0.1.0-javadoc.jar
-    javanpy-0.1.0.pom
+com/horako/javanpy/0.2.0/
+    javanpy-0.2.0.jar
+    javanpy-0.2.0-sources.jar
+    javanpy-0.2.0-javadoc.jar
+    javanpy-0.2.0.pom
 ```
 
 Each of these four files needs a detached `.asc` signature and `.md5`/`.sha1`
@@ -150,12 +151,12 @@ exact bundle. Any rebuild requires renewed artifact inspection.
 4. Only after that approval, press the deployment's **Publish** button. Wait for
    successful publication and verify availability and consumer resolution from
    Maven Central.
-5. After confirmed publication, create tag `v0.1.0` explicitly at the recorded
+5. After confirmed publication, create tag `v0.2.0` explicitly at the recorded
    release commit (not a potentially newer `main`), then create the matching
    GitHub Release and release notes. Do not tag earlier in this workflow.
 
 Published Central versions are immutable: they cannot normally be overwritten
-or deleted. Fix published mistakes in a new version, such as `0.1.1`. Deleting a
+or deleted. Fix published mistakes in a new version, such as `0.2.1`. Deleting a
 GitHub Release or moving a tag cannot roll back Central. If publication succeeds
 but tagging fails, complete the tag/Release step; do not republish the version.
 
