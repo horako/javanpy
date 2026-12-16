@@ -14,29 +14,25 @@ numeric, flat byte-string and validated Unicode columns.
 
 ## Installation
 
-The initial planned release is **0.1.0**. Its planned Maven coordinates are
-**NOT YET PUBLISHED**; do not expect this dependency to resolve from Maven Central:
+The **0.2.0** release candidate uses the Maven coordinates below. Build from
+source until this version is published to Maven Central:
 
 ```xml
 <dependency>
     <groupId>com.horako</groupId>
     <artifactId>javanpy</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
-For now, build and install from source using Java 21 or later and Maven:
+For now, build and install from a checkout of the `release/0.2.0` candidate
+using Java 21 or later and Maven:
 
 ```sh
-git clone https://github.com/horako/javanpy.git
-cd javanpy
-mvn clean install
+mvn -P'!central-release' clean install
 ```
 
-The current checkout installs `com.horako:javanpy:0.1-SNAPSHOT` into your local
-Maven repository. Use `<version>0.1-SNAPSHOT</version>` in your application's
-dependency declaration to consume that local build. The planned release number
-does not change the current POM version.
+This makes `com.horako:javanpy:0.2.0` available in your local Maven repository.
 
 ## Quick start
 
@@ -705,8 +701,8 @@ Maintainer release instructions are in [docs/releasing.md](docs/releasing.md).
 
 ## Versioning
 
-The initial planned public release is **0.1.0**. Before 1.0, breaking API changes
-may occur in future minor versions (for example, 0.1.x to 0.2.0). Changes,
+Before 1.0, breaking API changes may occur in future minor versions (for
+example, 0.1.x to 0.2.0). Changes,
 including breaking changes and migration guidance where needed, should be
 documented in release notes.
 
